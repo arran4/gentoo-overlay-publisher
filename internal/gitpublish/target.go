@@ -190,6 +190,13 @@ type pull struct {
 	} `json:"head"`
 }
 
+func ReviewBranch(policy config.Resolved, version string) string {
+	if policy.Repository.Branch != "" {
+		return policy.Repository.Branch
+	}
+	return "gentoo-overlay-publisher/" + policy.Category + "/" + policy.PackageName() + "-" + strings.Split(version, "-r")[0]
+}
+
 func (t Target) Publish(ctx context.Context, policy config.Resolved, plan overlay.ChangeSet, identity release.Identity) (string, string, error) {
 	if t.token == "" {
 		return "", "", errors.New("publish requires GENTOO_OVERLAY_TOKEN for the destination repository")
@@ -200,10 +207,7 @@ func (t Target) Publish(ctx context.Context, policy config.Resolved, plan overla
 	if policy.CommitAuthor.Signing.Enabled || policy.Repository.Git.SSHCommand != "" {
 		return "", "", errors.New("custom Git signing or SSH commands require a separate trusted publication setup")
 	}
-	branch := policy.Repository.Branch
-	if branch == "" {
-		branch = "gentoo-overlay-publisher/" + policy.Category + "/" + policy.PackageName() + "-" + strings.Split(plan.Version, "-r")[0]
-	}
+	branch := ReviewBranch(policy, plan.Version)
 	if !validRef(ctx, branch) || branch == t.headDefault || branch == t.baseRef {
 		return "", "", errors.New("publication requires a separate review branch outside the overlay base and default branches")
 	}

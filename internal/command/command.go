@@ -27,8 +27,9 @@ import (
 )
 
 type options struct {
+	draft                                                                        *bool
 	mode, tag, releaseRepo, repository, overlayDir, pkg, id, license, configFile string
-	goreleaserConfig, dist, source, format, output, savedPlan, base              string
+	goreleaserConfig, dist, source, format, output, savedPlan, base, branch      string
 	allowLatest, allowPrerelease, explain                                        bool
 }
 
@@ -75,6 +76,8 @@ func parse(args []string, stderr io.Writer) (options, error) {
 	f.StringVar(&o.id, "id", "", "Gentoo config entry ID")
 	f.StringVar(&o.license, "license", "", "Gentoo license expression")
 	f.StringVar(&o.base, "base", "", "overlay PR base branch")
+	f.StringVar(&o.branch, "branch", "", "separate overlay publication branch")
+	draft := f.Bool("draft", true, "publish a draft overlay pull request")
 	f.StringVar(&o.configFile, "config", "", "publisher YAML file (optional by default)")
 	f.StringVar(&o.goreleaserConfig, "goreleaser-config", "auto", "source configuration selection: auto, none or a release-relative path")
 	f.StringVar(&o.dist, "dist", "", "GoReleaser artifact directory")
@@ -88,6 +91,11 @@ func parse(args []string, stderr io.Writer) (options, error) {
 	if err := f.Parse(args); err != nil {
 		return options{}, err
 	}
+	f.Visit(func(field *flag.Flag) {
+		if field.Name == "draft" {
+			o.draft = draft
+		}
+	})
 	if f.NArg() != 0 || o.format != "text" && o.format != "json" ||
 		o.mode == "publish" && o.overlayDir != "" || o.mode == "apply" && o.overlayDir == "" ||
 		o.output != "" && o.mode != "plan" {
@@ -104,6 +112,7 @@ func parse(args []string, stderr io.Writer) (options, error) {
 }
 
 type report struct {
+	Branch      string            `json:"branch,omitempty"`
 	Status      string            `json:"status"`
 	Identity    release.Identity  `json:"release"`
 	Version     string            `json:"gentoo_version"`
@@ -231,6 +240,7 @@ func execute(ctx context.Context, o options) (report, error) {
 			result.Warnings = append(result.Warnings, "skip_upload policy permits planning without publication")
 			return result, nil
 		}
+		result.Branch = gitpublish.ReviewBranch(policy, plan.Version)
 		result.PullRequest, result.Status, err = publication.Publish(ctx, policy, plan, result.Identity)
 		if err != nil {
 			return report{}, err
@@ -300,7 +310,9 @@ func resolvePolicy(o options, upstream goreleaser.Config, identity release.Ident
 	}
 	var layers []config.Layer
 	layers = append(layers, upstream.Overlay, publisher)
-	if entryID != "" || name != "" || category != "" || o.license != "" || o.repository != "" {
+	explicit.Repository.Branch = o.branch
+	explicit.Repository.PullRequest.Draft = o.draft
+	if entryID != "" || name != "" || category != "" || o.license != "" || o.repository != "" || o.branch != "" || o.draft != nil {
 		top, err := config.FromTyped("explicit flags", explicit)
 		if err != nil {
 			return config.Resolved{}, err
