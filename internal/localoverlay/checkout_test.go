@@ -1,0 +1,63 @@
+package localoverlay
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/arran4/gentoo-overlay-publisher/config"
+	"github.com/arran4/gentoo-overlay-publisher/manifest"
+	"github.com/arran4/gentoo-overlay-publisher/overlay"
+	"github.com/stretchr/testify/require"
+)
+
+func TestApplyChecksSnapshotAndPackageScope(t *testing.T) {
+	directory := t.TempDir()
+	target := Checkout{Directory: directory}
+	policy := config.Resolved{GentooOverlay: config.GentooOverlay{
+		Name: "test", Category: "app-misc",
+		ReconcilePolicy: config.ReconcilePolicy{ManifestHashes: []string{"SHA256"}},
+	}}
+	snapshot, err := target.Read(policy)
+	require.NoError(t, err)
+	record, err := manifest.NewManifestHasher([]string{"SHA256"}).HashReader("DIST", "test.tar.gz", 3, strings.NewReader("abc"))
+	require.NoError(t, err)
+	candidate := overlay.Candidate{
+		Version: "1.0", Ebuild: []byte("EAPI=8\n"), Distfiles: []manifest.ManifestRecord{record},
+		Auxiliary: map[string][]byte{"help": {0, 42}},
+	}
+	plan, err := overlay.Plan(policy, snapshot, candidate)
+	require.NoError(t, err)
+
+	unrelated := plan
+	unrelated.Edits = append(append([]overlay.Edit{}, plan.Edits...), overlay.Edit{Path: "app-misc/other/untouched"})
+	require.ErrorContains(t, target.Apply(t.Context(), policy, unrelated), "unrelated path")
+	_, err = os.Stat(filepath.Join(directory, policy.PackageDir()))
+	require.True(t, os.IsNotExist(err))
+
+	require.NoError(t, target.Apply(t.Context(), policy, plan))
+	data, err := os.ReadFile(filepath.Join(directory, policy.PackageDir(), "files", "help"))
+	require.NoError(t, err)
+	require.Equal(t, []byte{0, 42}, data)
+	require.ErrorContains(t, target.Apply(t.Context(), policy, plan), "snapshot changed")
+
+	snapshot, err = target.Read(policy)
+	require.NoError(t, err)
+	noop, err := overlay.Plan(policy, snapshot, candidate)
+	require.NoError(t, err)
+	require.Empty(t, noop.Edits)
+}
+
+func TestApplyRejectsSymbolicLinks(t *testing.T) {
+	dir := t.TempDir()
+	outside := t.TempDir()
+	target := Checkout{Directory: dir}
+	policy := config.Resolved{GentooOverlay: config.GentooOverlay{Name: "test", Category: "app-misc"}}
+	require.NoError(t, os.Symlink(outside, filepath.Join(dir, "app-misc")))
+	_, err := target.Read(policy)
+	require.ErrorContains(t, err, "symbolic link")
+	files, err := os.ReadDir(outside)
+	require.NoError(t, err)
+	require.Empty(t, files)
+}
