@@ -1,0 +1,15 @@
+# GoReleaser release discovery
+
+The adapter reads GoReleaser-produced releases already published to GitHub. The selected tag must identify a published GitHub Release and a Git commit in the producer repository. Select a tag explicitly to target a historical release. Otherwise the adapter tries a published release event, GoReleaser metadata, trusted tag environment, and an exact tag at the producer checkout. Opt-in latest lookup emits a warning and defaults to stable releases.
+
+Tagged GoReleaser configuration may provide archive and binary names. The adapter supports the default Linux archive name, simple release placeholders, and tar, tar.gz, tar.xz and ZIP formats. It validates selected assets against SHA256 from GitHub or a published checksum file. It checks archive type, paths, members and executable architecture. Bare binary assets and Linux package formats are outside this adapter's archive selection.
+
+When local GoReleaser evidence is used, `metadata.json` supplies tag, version and commit. `artifacts.json` provides archive IDs and member hints. Each selected local archive must match the public download byte for byte by size and SHA256. Explicit historical selection can fall back to the public assets and ignore unrelated local evidence. An explicit GoReleaser-artifacts selection requires matching local evidence.
+
+Run the optional public fixture check with:
+
+```sh
+GENTOO_PUBLISHER_TEST_PUBLIC_RELEASE=1 go test ./internal/adapters/goreleaser -run '^TestPublishedHeaderFixture$' -v
+```
+
+It verifies the published `arran4/header` v0.0.6 Linux archives and tagged configuration. This check covers downloads, digests and archive members.

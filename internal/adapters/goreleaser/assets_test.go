@@ -1,0 +1,193 @@
+package goreleaser
+
+import (
+	"archive/tar"
+	"bytes"
+	"compress/gzip"
+	"context"
+	"crypto/sha256"
+	"debug/elf"
+	"encoding/binary"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"os"
+	"strings"
+	"testing"
+	"testing/fstest"
+
+	"github.com/arran4/gentoo-overlay-publisher/release"
+)
+
+type assetsStub map[string][]byte
+
+func (stub assetsStub) DownloadReleaseAsset(_ context.Context, _ release.Identity, asset Asset) ([]byte, error) {
+	if data, ok := stub[asset.Name]; ok {
+		return data, nil
+	}
+	return nil, errors.New("simulated download failure with private response data")
+}
+
+func elfHeader(machine elf.Machine) []byte {
+	header := make([]byte, 64)
+	copy(header, "\x7fELF")
+	header[4], header[5], header[6] = byte(elf.ELFCLASS64), byte(elf.ELFDATA2LSB), 1
+	binary.LittleEndian.PutUint16(header[16:], uint16(elf.ET_EXEC))
+	binary.LittleEndian.PutUint16(header[18:], uint16(machine))
+	return header
+}
+
+func archiveBytes(t *testing.T, name string, machine elf.Machine) []byte {
+	t.Helper()
+	var data bytes.Buffer
+	gz := gzip.NewWriter(&data)
+	tw := tar.NewWriter(gz)
+	executable := elfHeader(machine)
+	for _, item := range []struct {
+		name string
+		mode int64
+		body []byte
+	}{
+		{name, 0o755, executable},
+		{"README.md", 0o644, []byte("project documentation")},
+	} {
+		if err := tw.WriteHeader(&tar.Header{Name: item.name, Size: int64(len(item.body)), Mode: item.mode}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tw.Write(item.body); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := gz.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return data.Bytes()
+}
+
+func assetFromBytes(name string, data []byte) Asset {
+	sum := sha256.Sum256(data)
+	return Asset{
+		Name: name, Size: int64(len(data)), Digest: "sha256:" + hex.EncodeToString(sum[:]),
+		URL: "https://github.com/" + repo + "/releases/download/" + tag + "/" + name,
+	}
+}
+
+func archiveFixture(t *testing.T) (SelectedRelease, Asset, []byte) {
+	t.Helper()
+	name := "project_1.2.3_linux_amd64.tar.gz"
+	data := archiveBytes(t, "project", elf.EM_X86_64)
+	asset := assetFromBytes(name, data)
+	selected := SelectedRelease{Identity: release.Identity{Repository: repo, Tag: tag, Version: stableVersion}, Assets: []Asset{asset}}
+	return selected, asset, data
+}
+
+func TestResolveArchivesMatchesArtifactIndexAndChecksums(t *testing.T) {
+	selected, asset, data := archiveFixture(t)
+	source := assetsStub{asset.Name: data}
+	options := ArchiveOptions{Config: Hints{ProjectName: "project"}}
+	got, err := ResolveArchives(t.Context(), source, selected, options)
+	if err != nil || len(got.Archives) != 1 || got.Archives[0].GOARCH != "amd64" || got.Archives[0].Binaries[0] != "project" ||
+		len(got.Archives[0].Hashes["BLAKE2B"]) != 128 || len(got.Archives[0].Hashes["SHA512"]) != 128 {
+		t.Fatalf("result = %+v, error = %v", got, err)
+	}
+
+	selected.UseDist = true
+	options.Dist = fstest.MapFS{asset.Name: {Data: data}}
+	options.ArtifactIndex, err = json.Marshal([]map[string]any{{
+		"name": asset.Name, "path": "dist/" + asset.Name, "goos": "linux", "goarch": "amd64", "type": "Archive",
+		"extra": map[string]any{"ID": "default", "Binaries": []string{"project"}, "Files": []string{"README.md"}, "token": "private-marker"},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err = ResolveArchives(t.Context(), source, selected, options)
+	if err != nil || len(got.Archives) != 1 {
+		t.Fatalf("matching GoReleaser artifact data failed: %v", err)
+	}
+	jsonResult, _ := json.Marshal(got)
+	if bytes.Contains(jsonResult, []byte("private-marker")) {
+		t.Fatal("result carried unrelated Extra field")
+	}
+	options.Dist = fstest.MapFS{asset.Name: {Data: bytes.Repeat([]byte{0}, len(data))}}
+	if _, err := ResolveArchives(t.Context(), source, selected, options); err == nil || !strings.Contains(err.Error(), "bytes do not match") {
+		t.Fatalf("stale local archive error was %v", err)
+	}
+
+	selected.UseDist = false
+	selected.Assets[0].Digest = ""
+	checksum := []byte(strings.TrimPrefix(asset.Digest, "sha256:") + "  " + asset.Name + "\n")
+	selected.Assets = append(selected.Assets, assetFromBytes("checksums.txt", checksum))
+	source["checksums.txt"] = checksum
+	if _, err := ResolveArchives(t.Context(), source, selected, options); err != nil {
+		t.Fatalf("published checksum fallback failed: %v", err)
+	}
+}
+
+func TestResolveArchivesRejectsUnsafeOrAmbiguousArtifacts(t *testing.T) {
+	for _, name := range []string{"bad digest", "bad URL", "wrong machine", "unsafe member", "ambiguous ID", "missing binary"} {
+		t.Run(name, func(t *testing.T) {
+			selected, asset, data := archiveFixture(t)
+			cfg := Hints{ProjectName: "project"}
+			want := ""
+			switch name {
+			case "bad digest":
+				asset.Digest = "sha256:" + strings.Repeat("0", 64)
+				want = "SHA256 digest"
+			case "bad URL":
+				asset.URL = "https://user:private-marker@github.com/other/project"
+				want = "invalid public release download URL"
+			case "wrong machine":
+				data = archiveBytes(t, "project", elf.EM_AARCH64)
+				asset = assetFromBytes(asset.Name, data)
+				want = "exactly one executable"
+			case "unsafe member":
+				data = archiveBytes(t, "../outside", elf.EM_X86_64)
+				asset = assetFromBytes(asset.Name, data)
+				want = "unsafe path"
+			case "ambiguous ID":
+				cfg.Archives = []ArchiveHint{{ID: "one"}, {ID: "two"}}
+				want = "ambiguous"
+			case "missing binary":
+				cfg.Builds = []BuildHint{{Binary: "missing"}}
+				want = "configured executable is missing"
+			}
+			selected.Assets[0] = asset
+			_, err := ResolveArchives(t.Context(), assetsStub{asset.Name: data}, selected, ArchiveOptions{Config: cfg})
+			if err == nil || !strings.Contains(err.Error(), want) || strings.Contains(err.Error(), "private-marker") {
+				t.Fatalf("got %v, want %s", err, want)
+			}
+		})
+	}
+}
+
+func TestPublishedHeaderFixture(t *testing.T) {
+	if os.Getenv("GENTOO_PUBLISHER_TEST_PUBLIC_RELEASE") != "1" {
+		t.Skip("set GENTOO_PUBLISHER_TEST_PUBLIC_RELEASE=1 to inspect the public header release")
+	}
+	const repository = "arran4/header"
+	client := GitHub{Repository: repository}
+	selected, err := ResolveIdentity(t.Context(), client, IdentityHints{Repository: repository, ExplicitTag: "v0.0.6"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	config, err := ReadConfig(t.Context(), client, selected.Identity.Commit, "auto")
+	if err != nil || config.Path != ".goreleaser.yml" {
+		t.Fatalf("tagged source config: %v", err)
+	}
+	got, err := ResolveArchives(t.Context(), client, selected, ArchiveOptions{Config: config.Hints})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Archives) != 3 {
+		t.Fatalf("got %d Linux archives, want 3", len(got.Archives))
+	}
+	for _, archive := range got.Archives {
+		if len(archive.Binaries) != 1 || archive.Binaries[0] != "header" || len(archive.Hashes["SHA256"]) != 64 {
+			t.Fatalf("incomplete release evidence for %s", archive.GOARCH)
+		}
+		t.Logf("Verified %s (%s), %d bytes, %d members", archive.Name, archive.GOARCH, archive.Size, len(archive.Members))
+	}
+}
