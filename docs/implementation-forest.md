@@ -13,10 +13,10 @@ The issue column lists intended ownership. An owning PR exists only once the PR 
 
 | Issues | Owning PR | Head | Parent | Worktree | Prerequisites | State | Verification and checkpoint |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| #2, #12 | Pending | `forest/config-2-12` | `docs/binary-ebuild-scope-roadmap-20261111` | `.git/forest-worktrees/config-2-12` | #11 | Active | `go test ./...`, `go test -race ./...` and `go vet ./...` cover portable config and verified-ref discovery. Artifact selection and workflow integration still require child branches. |
-| #3 | Pending | `forest/ebuild-ir-3` | `forest/config-2-12` | `.git/forest-worktrees/ebuild-ir-3` | #2, #12 | Planned | Port typed operations and source goldens |
-| #4 | Pending | `forest/overlay-4` | `forest/config-2-12` | `.git/forest-worktrees/overlay-4` | #2, #12 | Planned | Reconcile typed candidates independently of the IR |
-| #5, #13 | Pending | `forest/goreleaser-5-13` | `forest/config-2-12` | `.git/forest-worktrees/goreleaser-5-13` | #2, #12 | Planned | Resolve release identity and normalized archive evidence |
+| #2, #12 | [#14](https://github.com/arran4/gentoo-overlay-publisher/pull/14) | `forest/config-2-12` | `docs/binary-ebuild-scope-roadmap-20261111` | `.git/forest-worktrees/config-2-12` | #11 | Draft | `c34e4a1bbbd613edb4141923d47a5d359a41d3ea` verified.  `go test ./...`, `go test -race ./...` and `go vet ./...` cover portable config and verified-ref discovery. Artifact selection and workflow integration still require child branches. |
+| #3 | Pending | `forest/ebuild-ir-3` | `forest/config-2-12` | `.git/forest-worktrees/ebuild-ir-3` | #14 | Planned | Port typed operations and source goldens |
+| #4 | Pending | `forest/overlay-4` | `forest/config-2-12` | `.git/forest-worktrees/overlay-4` | #14 | Planned | Reconcile typed candidates independently of the IR |
+| #5, #13 | Pending | `forest/goreleaser-5-13` | `forest/config-2-12` | `.git/forest-worktrees/goreleaser-5-13` | #14 | Planned | Resolve release identity and normalized archive evidence |
 | #6 | Pending | `forest/cli-6` | `main` after three siblings merge | `.git/forest-worktrees/cli-6` | #3, #4, #5, #13 | Planned | Join generation, planning and Git/PR publication |
 | #7 | Pending | `forest/action-7` | `forest/cli-6` | `.git/forest-worktrees/action-7` | #6 | Planned | Invoke the shared CLI in both release workflow modes |
 | #8 | Pending | `forest/smoke-8` | `forest/action-7` | `.git/forest-worktrees/smoke-8` | #7 | Planned | Real Portage validation and trusted publication to the smoke overlay |
@@ -25,4 +25,4 @@ The issue column lists intended ownership. An owning PR exists only once the PR 
 
 Fetch `origin`, inspect all GitHub issues and PRs and run `git worktree list`. Compare every head and parent to GitHub before pushing or changing a PR base. Reuse existing owner branches. When a parent merges, check whether it was squash-merged and preserve child-only commits before retargeting. The CLI waits for all three independent prerequisites to land on `main`.
 
-The first worktree contains the configuration foundation. Review its API and tests before starting the three independent child branches. No implementation CI, Portage installation, or remote smoke publication has run.
+The foundation is in Draft PR #14. The next independent branches start from the verified #14 head. Git HTTPS push has no configured credentials in the current workspace. The GitHub connector can publish commits with an identical tree, then `git fetch` and `git diff --exit-code` can verify and align the local worktree. No implementation CI, Portage installation, or remote smoke publication has run.
