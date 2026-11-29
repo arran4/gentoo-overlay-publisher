@@ -1,0 +1,231 @@
+// Package overlay plans deterministic edits to a single Gentoo package.
+package overlay
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"errors"
+	"fmt"
+	"maps"
+	"path"
+	"regexp"
+	"slices"
+	"strings"
+
+	"github.com/arran4/gentoo-overlay-publisher/config"
+	"github.com/arran4/gentoo-overlay-publisher/manifest"
+	"github.com/arran4/gentoo-overlay-publisher/metadata"
+	"github.com/arran4/gentoo-overlay-publisher/version"
+)
+
+// Snapshot contains a complete view of the target package, layout.conf and
+// relevant md5-cache entries at a single revision. Absent files are distinct
+// from incomplete reads. DistfileOwners is optional verified reference
+// evidence. Each supplied list must name all ebuilds referencing that distfile.
+type Snapshot struct {
+	Revision       string
+	Complete       bool
+	Files          map[string][]byte
+	DistfileOwners map[string][]string
+}
+
+// Candidate is a rendered binary ebuild and associated package-owned data.
+// Provide hashes of verified downloads. Archive bytes never enter the plan.
+type Candidate struct {
+	Version   string
+	Ebuild    []byte
+	Auxiliary map[string][]byte
+	Distfiles []manifest.ManifestRecord
+	MetaCache []byte
+}
+
+type Edit struct {
+	Path   string `json:"path"`
+	Data   []byte `json:"-"`
+	Delete bool   `json:"delete,omitempty"`
+}
+
+// ChangeSet binds ordered package edits to the snapshot they were planned from.
+type ChangeSet struct {
+	BaseRevision string
+	Version      string
+	Edits        []Edit
+	snapshotHash [32]byte
+}
+
+func (c ChangeSet) Validate(now Snapshot) error {
+	if !now.Complete || now.Revision != c.BaseRevision || snapshotHash(now) != c.snapshotHash {
+		return errors.New("overlay snapshot changed; read it again and replan")
+	}
+	return nil
+}
+
+func snapshotHash(snapshot Snapshot) [32]byte {
+	hash := sha256.New()
+	for _, name := range slices.Sorted(maps.Keys(snapshot.Files)) {
+		fmt.Fprintf(hash, "%d:%s%d:", len(name), name, len(snapshot.Files[name]))
+		hash.Write(snapshot.Files[name])
+	}
+	for _, name := range slices.Sorted(maps.Keys(snapshot.DistfileOwners)) {
+		fmt.Fprintf(hash, "%d:%s%d:", len(name), name, len(snapshot.DistfileOwners[name]))
+		owners := slices.Clone(snapshot.DistfileOwners[name])
+		slices.Sort(owners)
+		for _, owner := range owners {
+			fmt.Fprintf(hash, "%d:%s", len(owner), owner)
+		}
+	}
+	return [32]byte(hash.Sum(nil))
+}
+
+// Plan computes a package-scoped update from a fresh snapshot. Local writes,
+// Git operations and remote publication belong to the caller.
+func Plan(policy config.Resolved, snapshot Snapshot, candidate Candidate) (ChangeSet, error) {
+	if !snapshot.Complete || snapshot.Revision == "" {
+		return ChangeSet{}, errors.New("a complete overlay snapshot and its revision are required")
+	}
+	directory := policy.PackageDir()
+	if !safePath(directory) || policy.OverlayPath != "" && !safePath(policy.OverlayPath) ||
+		!component.MatchString(policy.Category) || !component.MatchString(policy.PackageName()) {
+		return ChangeSet{}, errors.New("invalid overlay package destination")
+	}
+	pv, err := version.Parse(candidate.Version)
+	if err != nil || strings.Contains(candidate.Version, "-r") {
+		return ChangeSet{}, errors.New("candidate version must be a Gentoo PV without an overlay revision")
+	}
+	if len(candidate.Ebuild) == 0 {
+		return ChangeSet{}, errors.New("candidate ebuild is empty")
+	}
+	for name := range candidate.Auxiliary {
+		if !safePath(name) || strings.ContainsAny(name, " \t") {
+			return ChangeSet{}, errors.New("invalid package auxiliary path")
+		}
+	}
+	layoutPath := path.Join(policy.OverlayPath, "metadata/layout.conf")
+	layout, err := parseLayout(snapshot.Files[layoutPath], policy.ReconcilePolicy)
+	if err != nil {
+		return ChangeSet{}, err
+	}
+
+	working := maps.Clone(snapshot.Files)
+	if working == nil {
+		working = make(map[string][]byte)
+	}
+	cachePrefix := path.Join(policy.OverlayPath, "metadata/md5-cache", policy.Category, policy.PackageName()+"-")
+	existing := packageVersions(directory, policy.PackageName(), snapshot.Files)
+	selected, err := chooseVersion(policy, existing, snapshot.Files, candidate, pv)
+	if err != nil {
+		return ChangeSet{}, err
+	}
+	newName := policy.PackageName() + "-" + selected.String() + ".ebuild"
+	ebuildPath := path.Join(directory, newName)
+	if !bytes.Equal(working[ebuildPath], candidate.Ebuild) &&
+		bytes.Equal(semanticEbuild(working[ebuildPath]), semanticEbuild(candidate.Ebuild)) &&
+		equalAux(directory, snapshot.Files, candidate.Auxiliary) {
+		// Preserve original bytes and matching cache when the only change is the generator header.
+		candidate.Ebuild = working[ebuildPath]
+		candidate.MetaCache = working[cachePrefix+selected.String()]
+	}
+	working[ebuildPath] = candidate.Ebuild
+	for name, contents := range candidate.Auxiliary {
+		working[path.Join(directory, "files", name)] = contents
+	}
+	if policy.MetaCache && layout.cache && len(candidate.MetaCache) > 0 {
+		working[cachePrefix+selected.String()] = candidate.MetaCache
+	}
+
+	existing[newName] = selected
+	deleted, err := retention(policy.ReconcilePolicy, existing, newName)
+	if err != nil {
+		return ChangeSet{}, err
+	}
+	for _, name := range deleted {
+		delete(working, path.Join(directory, name))
+		if policy.MetaCache && layout.cache {
+			delete(working, cachePrefix+existing[name].String())
+		}
+	}
+	if err := reconcileMetadata(working, path.Join(directory, "metadata.xml"), policy.MetadataPolicy); err != nil {
+		return ChangeSet{}, err
+	}
+	if err := reconcileManifest(working, directory, layout, candidate.Distfiles, deleted, snapshot.DistfileOwners, newName); err != nil {
+		return ChangeSet{}, err
+	}
+
+	result := ChangeSet{BaseRevision: snapshot.Revision, Version: selected.String(), snapshotHash: snapshotHash(snapshot)}
+	for _, name := range slices.Sorted(maps.Keys(working)) {
+		before, ok := snapshot.Files[name]
+		if !ok || !bytes.Equal(working[name], before) {
+			result.Edits = append(result.Edits, Edit{Path: name, Data: bytes.Clone(working[name])})
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(snapshot.Files)) {
+		if _, exists := working[name]; !exists {
+			result.Edits = append(result.Edits, Edit{Path: name, Delete: true})
+		}
+	}
+	slices.SortFunc(result.Edits, func(a, b Edit) int { return strings.Compare(a.Path, b.Path) })
+	return result, nil
+}
+
+var component = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_+.-]*$`)
+
+func safePath(name string) bool {
+	if name == "" || name == "." || path.IsAbs(name) || path.Clean(name) != name ||
+		strings.ContainsAny(name, "\\\x00\r\n") {
+		return false
+	}
+	for segment := range strings.SplitSeq(name, "/") {
+		if segment == ".." || segment == "." || strings.EqualFold(segment, ".git") {
+			return false
+		}
+	}
+	return true
+}
+
+func reconcileMetadata(files map[string][]byte, name string, cfg config.MetadataPolicy) error {
+	bugs := cfg.BugsTo
+	if bugs == "" {
+		bugs = cfg.Upstream.BugsTo
+	}
+	var descriptions []config.UseFlag
+	for _, flag := range cfg.UseFlags {
+		if flag.Description != "" {
+			descriptions = append(descriptions, flag)
+		}
+	}
+	if len(cfg.Maintainers) == 0 && len(descriptions) == 0 && cfg.LongDescription == "" &&
+		bugs == "" && cfg.Upstream.Doc == "" && len(cfg.Upstream.RemoteIDs) == 0 {
+		return nil
+	}
+	doc := metadata.NewMetadata()
+	content, present := files[name]
+	var original []byte
+	if present {
+		existing, err := metadata.ParseMetadata(content)
+		if err != nil {
+			return err
+		}
+		doc = existing
+		original, err = doc.Render()
+		if err != nil {
+			return err
+		}
+	}
+
+	doc.AddUseFlags(descriptions)
+	if err := doc.AddMaintainers(cfg.Maintainers); err != nil {
+		return err
+	}
+	doc.SetLongDescription(cfg.LongDescription)
+	if err := doc.SetUpstream(bugs, cfg.Upstream.Doc, cfg.Upstream.RemoteIDs); err != nil {
+		return err
+	}
+	updated, err := doc.Render()
+	if err != nil {
+		return err
+	}
+	if !present || !bytes.Equal(updated, original) {
+		files[name] = updated
+	}
+	return nil
+}
