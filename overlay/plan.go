@@ -147,7 +147,11 @@ func Plan(policy config.Resolved, snapshot Snapshot, candidate Candidate) (Chang
 	if err := reconcileMetadata(working, path.Join(directory, "metadata.xml"), policy.MetadataPolicy); err != nil {
 		return ChangeSet{}, err
 	}
-	if err := reconcileManifest(working, directory, layout, candidate.Distfiles, deleted, snapshot.DistfileOwners, newName); err != nil {
+	owners := snapshot.DistfileOwners
+	if len(deleted) > 0 {
+		owners = distfileOwners(snapshot, directory, newName, candidate.Ebuild)
+	}
+	if err := reconcileManifest(working, directory, layout, candidate.Distfiles, deleted, owners, newName); err != nil {
 		return ChangeSet{}, err
 	}
 
