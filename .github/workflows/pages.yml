@@ -5,6 +5,8 @@ on:
     branches: [main]
     paths:
       - docs/**
+      - .github/scripts/build-pages.py
+      - .github/scripts/pages-requirements.txt
       - .github/workflows/pages.yml
   workflow_dispatch:
 
@@ -29,9 +31,12 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v6
 
-      - name: Check documentation entry point
+      - name: Render and validate documentation
         shell: bash
-        run: test -s docs/index.html
+        run: |
+          python3 -m venv "$RUNNER_TEMP/pages-venv"
+          "$RUNNER_TEMP/pages-venv/bin/python" -m pip install -r .github/scripts/pages-requirements.txt
+          "$RUNNER_TEMP/pages-venv/bin/python" .github/scripts/build-pages.py docs "$RUNNER_TEMP/pages-site"
 
       - name: Configure GitHub Pages
         uses: actions/configure-pages@v5
@@ -39,7 +44,7 @@ jobs:
       - name: Upload documentation
         uses: actions/upload-pages-artifact@v4
         with:
-          path: docs
+          path: ${{ runner.temp }}/pages-site
 
       - name: Deploy to GitHub Pages
         id: deployment

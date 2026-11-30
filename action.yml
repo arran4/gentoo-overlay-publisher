@@ -1,0 +1,113 @@
+name: Gentoo Overlay Publisher
+description: Propose binary ebuild updates to a Gentoo overlay from an already published GoReleaser release
+inputs:
+  overlay-repository:
+    description: Destination GitHub overlay repository as owner/name
+  package:
+    description: Gentoo package as category/name
+  id:
+    description: Select a Gentoo entry by ID
+  license:
+    description: Gentoo license expression for packages whose configuration does not declare one
+  token:
+    description: Scoped GitHub token with contents and pull request write permissions on the overlay
+    required: true
+  source-token:
+    description: Optional GitHub token for API reads from the producer repository
+  source-repository:
+    description: Producer GitHub repository as owner/name, defaulting to the workflow repository
+  tag:
+    description: Existing release tag, or latest to opt in
+  allow-latest:
+    description: Allow fallback to the latest stable published release
+    default: 'false'
+  allow-latest-prerelease:
+    description: Include prereleases in an opt-in latest lookup
+    default: 'false'
+  source:
+    description: Asset discovery mode, auto, github-release or goreleaser-artifacts
+    default: auto
+  artifact-directory:
+    description: GoReleaser artifact directory
+  goreleaser-config:
+    description: GoReleaser config selection, auto, none, or a path at the verified release commit
+    default: auto
+  config:
+    description: Optional publisher YAML path
+  base:
+    description: Override the overlay pull request base branch
+  branch:
+    description: Override the separate overlay review branch
+  draft:
+    description: Set a draft overlay PR explicitly; defaults to true through the publisher policy
+outputs:
+  changed:
+    description: True if the publisher created or updated the overlay proposal
+    value: ${{ steps.publish.outputs.changed }}
+  pull-request-url:
+    description: URL of the created or matching overlay pull request
+    value: ${{ steps.publish.outputs.pull-request-url }}
+  pull-request-number:
+    description: Number of the overlay pull request
+    value: ${{ steps.publish.outputs.pull-request-number }}
+  branch:
+    description: Separate overlay review branch
+    value: ${{ steps.publish.outputs.branch }}
+  package:
+    description: Resolved Gentoo package
+    value: ${{ steps.publish.outputs.package }}
+  resolved-tag:
+    description: Source release tag
+    value: ${{ steps.publish.outputs.resolved-tag }}
+  resolved-version:
+    description: Gentoo version including any overlay revision
+    value: ${{ steps.publish.outputs.resolved-version }}
+  tag-source:
+    description: How the selected source release tag was resolved
+    value: ${{ steps.publish.outputs.tag-source }}
+  warnings:
+    description: JSON array of warning messages
+    value: ${{ steps.publish.outputs.warnings }}
+  status:
+    description: published, noop or skipped
+    value: ${{ steps.publish.outputs.status }}
+runs:
+  using: composite
+  steps:
+    - name: Set up Go
+      uses: actions/setup-go@v6
+      with:
+        go-version-file: ${{ github.action_path }}/go.mod
+        cache: false
+    - name: Build publisher
+      id: build
+      shell: bash
+      working-directory: ${{ github.action_path }}
+      run: |
+        set -euo pipefail
+        executable="$(mktemp "$RUNNER_TEMP/gentoo-overlay-publisher.XXXXXX")"
+        go build -trimpath -o "$executable" ./cmd/gentoo-overlay-publisher
+        printf 'executable=%s\n' "$executable" >> "$GITHUB_OUTPUT"
+    - name: Publish overlay update
+      id: publish
+      shell: bash
+      env:
+        PUBLISHER_EXECUTABLE: ${{ steps.build.outputs.executable }}
+        PUBLISHER_OVERLAY: ${{ inputs.overlay-repository }}
+        PUBLISHER_PACKAGE: ${{ inputs.package }}
+        PUBLISHER_ID: ${{ inputs.id }}
+        PUBLISHER_LICENSE: ${{ inputs.license }}
+        PUBLISHER_REPOSITORY: ${{ inputs.source-repository }}
+        PUBLISHER_TAG: ${{ inputs.tag }}
+        PUBLISHER_ALLOW_LATEST: ${{ inputs.allow-latest }}
+        PUBLISHER_ALLOW_LATEST_PRERELEASE: ${{ inputs.allow-latest-prerelease }}
+        PUBLISHER_SOURCE: ${{ inputs.source }}
+        PUBLISHER_DIST: ${{ inputs.artifact-directory }}
+        PUBLISHER_GORELEASER_CONFIG: ${{ inputs.goreleaser-config }}
+        PUBLISHER_CONFIG: ${{ inputs.config }}
+        PUBLISHER_BASE: ${{ inputs.base }}
+        PUBLISHER_BRANCH: ${{ inputs.branch }}
+        PUBLISHER_DRAFT: ${{ inputs.draft }}
+        GENTOO_OVERLAY_TOKEN: ${{ inputs.token }}
+        GENTOO_SOURCE_TOKEN: ${{ inputs.source-token || github.token }}
+      run: bash "$GITHUB_ACTION_PATH/.github/scripts/publish-action.sh"
