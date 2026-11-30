@@ -172,6 +172,24 @@ func (g GitHub) get(ctx context.Context, repo, endpoint string, result any) erro
 	case http.StatusOK:
 	case http.StatusNotFound:
 		return fs.ErrNotExist
+	case http.StatusUnauthorized:
+		return githubAuthenticationFailed
+	case http.StatusTooManyRequests:
+		return githubRateLimited
+	case http.StatusForbidden:
+		if resp.Header.Get("X-RateLimit-Remaining") == "0" || resp.Header.Get("Retry-After") != "" {
+			return githubRateLimited
+		}
+		// GitHub can signal a secondary limit in the message alone. Use a
+		// bounded portion for classification and keep it out of diagnostics.
+		var failure struct {
+			Message string `json:"message"`
+		}
+		if json.NewDecoder(io.LimitReader(resp.Body, 4096)).Decode(&failure) == nil &&
+			strings.Contains(strings.ToLower(failure.Message), "secondary rate limit") {
+			return githubRateLimited
+		}
+		return githubAccessDenied
 	default:
 		return fmt.Errorf("GitHub API returned status %d", resp.StatusCode)
 	}
@@ -180,4 +198,27 @@ func (g GitHub) get(ctx context.Context, repo, endpoint string, result any) erro
 		return errors.New("invalid or incomplete GitHub API response")
 	}
 	return nil
+}
+
+type githubReadDiagnostic string
+
+const (
+	githubRateLimited          githubReadDiagnostic = "GitHub API rate limit reached. Retry after the limit resets. For unauthenticated reads, use GENTOO_SOURCE_TOKEN or the Action's source-token input"
+	githubAuthenticationFailed githubReadDiagnostic = "GitHub API authentication failed. Check that the source token is valid"
+	githubAccessDenied         githubReadDiagnostic = "GitHub API denied access. Check that the source token can read the producer repository"
+)
+
+func (d githubReadDiagnostic) Error() string { return string(d) }
+
+// Source readers may return server details or credentials. Expose only the
+// fixed GitHub diagnostics and keep the original read operation in the message.
+func sourceReadFailure(operation string, cause error) error {
+	var diagnostic githubReadDiagnostic
+	errors.As(cause, &diagnostic)
+	switch diagnostic {
+	case githubRateLimited, githubAuthenticationFailed, githubAccessDenied:
+		return fmt.Errorf("%s. %w", operation, diagnostic)
+	default:
+		return errors.New(operation)
+	}
 }
