@@ -33,6 +33,7 @@ type indexedArchive struct {
 	Path   string `json:"path"`
 	GOOS   string `json:"goos"`
 	GOARCH string `json:"goarch"`
+	GOARM  string `json:"goarm"`
 	Type   string `json:"type"`
 	Extra  struct {
 		ID      string   `json:"ID"`
@@ -46,6 +47,7 @@ type archiveInput struct {
 	asset                Asset
 	id                   string
 	arch                 string
+	arm                  string
 	format               string
 	wrapped              string
 	bins                 []string
@@ -152,7 +154,7 @@ func fromIndex(identity release.Identity, options ArchiveOptions, assets map[str
 		specs[id] = &spec
 	}
 	var result []archiveInput
-	byName := make(map[string]archiveInput)
+	byName := make(map[string]int)
 	for _, item := range index {
 		if item.Type != "Archive" || item.GOOS != "linux" {
 			continue
@@ -168,10 +170,13 @@ func fromIndex(identity release.Identity, options ArchiveOptions, assets map[str
 		if !ok || !archiveName.MatchString(item.Name) || format == "" || !validGoArch(item.GOARCH) {
 			return nil, errors.New("dist archive does not match a supported published Linux release asset")
 		}
+		if item.GOARM != "" && (item.GOARCH != "arm" || !validGoARM(item.GOARM)) {
+			return nil, errors.New("dist archive has an unsupported ARM version")
+		}
 		if _, duplicate := byName[item.Name]; duplicate {
 			return nil, errors.New("dist artifact index lists a selected archive more than once")
 		}
-		input := archiveInput{asset: asset, id: item.Extra.ID, arch: item.GOARCH,
+		input := archiveInput{asset: asset, id: item.Extra.ID, arch: item.GOARCH, arm: item.GOARM,
 			format: format, wrapped: item.Extra.Wrapped, bins: item.Extra.Bins, indexed: &item}
 		if spec := specs[item.Extra.ID]; spec != nil {
 			if !supportsArchiveFormat(*spec, format) {
@@ -179,8 +184,8 @@ func fromIndex(identity release.Identity, options ArchiveOptions, assets map[str
 			}
 			input.stripBinaryDirectory = &spec.StripBinaryDirectory
 		}
+		byName[item.Name] = len(result)
 		result = append(result, input)
-		byName[item.Name] = input
 	}
 
 	// If tagged hints independently identify the public archive selection, a
@@ -189,12 +194,19 @@ func fromIndex(identity release.Identity, options ArchiveOptions, assets map[str
 	published, err := fromPublished(identity, options, assets)
 	if err == nil {
 		for _, expected := range published {
-			local, found := byName[expected.asset.Name]
+			i, found := byName[expected.asset.Name]
 			if !found {
 				return nil, errors.New("dist artifact index omits a selected published Linux archive; verify it came from the selected release")
 			}
+			local := &result[i]
 			if local.arch != expected.arch || len(options.Config.Archives) > 0 && local.id != expected.id {
 				return nil, errors.New("dist archive mapping conflicts with the tagged GoReleaser configuration")
+			}
+			if local.arm != "" && expected.arm != "" && local.arm != expected.arm {
+				return nil, errors.New("dist ARM version conflicts with the published archive name")
+			}
+			if local.arm == "" {
+				local.arm = expected.arm
 			}
 		}
 	}
@@ -229,14 +241,14 @@ func fromPublished(identity release.Identity, options ArchiveOptions, assets map
 				continue
 			}
 			for _, arch := range goArchitectures {
-				matched, err := matchArchive(stem, spec.NameTemplate, project, identity.Version, identity.Tag, arch)
+				arm, matched, err := matchArchive(stem, spec.NameTemplate, project, identity, arch)
 				if err != nil {
 					return nil, err
 				}
 				if !matched {
 					continue
 				}
-				bins, covered, err := binaryHints(options.Config.Builds, spec, project, identity, arch)
+				bins, covered, err := binaryHints(options.Config.Builds, spec, project, identity, arch, arm)
 				if err != nil {
 					return nil, err
 				}
@@ -248,14 +260,12 @@ func fromPublished(identity release.Identity, options ArchiveOptions, assets map
 					case "false":
 						wrapped = ""
 					default:
-						wrapped, err = archiveTemplate(wrapped, map[string]string{
-							"ProjectName": project, "Version": identity.Version, "Tag": identity.Tag, "Os": "linux", "Arch": arch,
-						})
+						wrapped, err = archiveTemplate(wrapped, archiveTemplateValues(project, identity, arch, arm))
 						if err != nil {
 							return nil, err
 						}
 					}
-					matches = append(matches, archiveInput{asset: asset, id: spec.ID, arch: arch,
+					matches = append(matches, archiveInput{asset: asset, id: spec.ID, arch: arch, arm: arm,
 						format: format, bins: bins, wrapped: wrapped, stripBinaryDirectory: &spec.StripBinaryDirectory})
 				}
 			}
@@ -300,6 +310,8 @@ var goArchitectures = []string{"386", "amd64", "arm", "arm64", "loong64", "riscv
 
 func validGoArch(value string) bool { return slices.Contains(goArchitectures, value) }
 
+func validGoARM(version string) bool { return version == "5" || version == "6" || version == "7" }
+
 var archivePlaceholder = regexp.MustCompile(`{{[ \t]*\.([A-Za-z][A-Za-z0-9]*)[ \t]*}}`)
 
 func archiveTemplate(tmpl string, values map[string]string) (string, error) {
@@ -316,36 +328,43 @@ func archiveTemplate(tmpl string, values map[string]string) (string, error) {
 	return result, nil
 }
 
-func matchArchive(stem, tmpl, project, version, tag, arch string) (bool, error) {
+func archiveTemplateValues(project string, identity release.Identity, arch, arm string) map[string]string {
+	return map[string]string{
+		"ProjectName": project, "Version": identity.Version, "Tag": identity.Tag, "Os": "linux", "Arch": arch, "Arm": arm,
+	}
+}
+
+func matchArchive(stem, tmpl, project string, identity release.Identity, arch string) (string, bool, error) {
 	if tmpl == "" {
-		expected := project + "_" + version + "_linux_" + arch
+		expected := project + "_" + identity.Version + "_linux_" + arch
 		if stem == expected {
-			return true, nil
+			return "", true, nil
 		}
-		rest := strings.TrimPrefix(stem, expected+"_")
-		return arch == "arm" && (rest == "5" || rest == "6" || rest == "7"), nil
+		if suffix, ok := strings.CutPrefix(stem, expected); ok && arch == "arm" && len(suffix) == 2 &&
+			(suffix[0] == 'v' || suffix[0] == '_') && validGoARM(suffix[1:]) {
+			return suffix[1:], true, nil
+		}
+		return "", false, nil
 	}
 	if !strings.Contains(tmpl, "{{") {
-		return false, errors.New("literal GoReleaser archive template needs dist metadata to prove architecture")
+		return "", false, errors.New("literal GoReleaser archive template needs dist metadata to prove architecture")
 	}
 	for _, arm := range []string{"", "5", "6", "7"} {
 		if arch != "arm" && arm != "" {
 			continue
 		}
-		value, err := archiveTemplate(tmpl, map[string]string{
-			"ProjectName": project, "Version": version, "Tag": tag, "Os": "linux", "Arch": arch, "Arm": arm,
-		})
+		value, err := archiveTemplate(tmpl, archiveTemplateValues(project, identity, arch, arm))
 		if err != nil {
-			return false, err
+			return "", false, err
 		}
 		if value == stem {
-			return true, nil
+			return arm, true, nil
 		}
 	}
-	return false, nil
+	return "", false, nil
 }
 
-func binaryHints(builds []BuildHint, archive ArchiveHint, project string, identity release.Identity, arch string) ([]string, bool, error) {
+func binaryHints(builds []BuildHint, archive ArchiveHint, project string, identity release.Identity, arch, arm string) ([]string, bool, error) {
 	if len(builds) == 0 {
 		return nil, true, nil
 	}
@@ -357,7 +376,7 @@ func binaryHints(builds []BuildHint, archive ArchiveHint, project string, identi
 		if id == "" {
 			id = project
 		}
-		if restrictIDs && !slices.Contains(archive.IDs, id) && !slices.Contains(archive.Builds, id) || !build.targetsLinux(arch) {
+		if restrictIDs && !slices.Contains(archive.IDs, id) && !slices.Contains(archive.Builds, id) || !build.targetsLinux(arch, arm) {
 			continue
 		}
 		covered = true
@@ -365,9 +384,7 @@ func binaryHints(builds []BuildHint, archive ArchiveHint, project string, identi
 		if binary == "" {
 			binary = project
 		}
-		binary, err := archiveTemplate(binary, map[string]string{
-			"ProjectName": project, "Version": identity.Version, "Tag": identity.Tag, "Os": "linux", "Arch": arch,
-		})
+		binary, err := archiveTemplate(binary, archiveTemplateValues(project, identity, arch, arm))
 		if err != nil {
 			return nil, false, err
 		}
@@ -377,7 +394,7 @@ func binaryHints(builds []BuildHint, archive ArchiveHint, project string, identi
 	return slices.Compact(bins), covered, nil
 }
 
-func (build BuildHint) targetsLinux(arch string) bool {
+func (build BuildHint) targetsLinux(arch, arm string) bool {
 	goBuilder := build.Builder == "" || build.Builder == "go"
 	defaultGoArch := arch == "386" || arch == "amd64" || arch == "arm64"
 	if goBuilder && len(build.Targets) > 0 {
@@ -386,15 +403,20 @@ func (build BuildHint) targetsLinux(arch string) bool {
 				return defaultGoArch || arch == "arm"
 			}
 			os, rest, _ := strings.Cut(target, "_")
-			targetArch, _, _ := strings.Cut(rest, "_")
-			return os == "linux" && targetArch == arch
+			targetArch, variant, _ := strings.Cut(rest, "_")
+			targetARM, _, _ := strings.Cut(variant, ",")
+			return os == "linux" && targetArch == arch && (arm == "" || targetARM == "" || targetARM == arm)
 		})
 	}
 	if len(build.GOOS) > 0 && !slices.Contains(build.GOOS, "linux") {
 		return false
 	}
 	if len(build.GOARCH) > 0 {
-		return slices.Contains(build.GOARCH, arch)
+		return slices.Contains(build.GOARCH, arch) && (!goBuilder || arm == "" || len(build.GOARM) == 0 ||
+			slices.ContainsFunc(build.GOARM, func(setting string) bool {
+				version, _, _ := strings.Cut(setting, ",")
+				return version == arm
+			}))
 	}
 	return !goBuilder || defaultGoArch
 }
