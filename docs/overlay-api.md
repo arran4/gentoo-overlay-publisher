@@ -6,6 +6,8 @@ Snapshot readers must distinguish missing files from incomplete reads. For a thi
 
 The planner retains metadata it does not manage and preserves bytes when policy makes no semantic update. Revision comparison ignores the known generator header and compares install content and incoming auxiliary bytes. Retention ranks the candidate together with prior versions, keeping a newer release when backfilling an older one.
 
+The planner rejects a snapshot containing two ebuilds for the same package that compare equal under Gentoo version rules. With `conflict_resolution: Overwrite`, a candidate whose version compares equal to a differently named ebuild replaces that file using the candidate's spelling. Its old cache entry is removed, and its Manifest records follow the same verified ownership rules as other removed ebuilds.
+
 The `meta_cache` policy and repository layout control writes of new cache content. When ebuild bytes change without a replacement cache, the planner removes the affected version's previous cache entry. Retention removes the cache entry that belongs to each removed ebuild. Cache entries for unchanged, retained versions are preserved.
 
 Retention can prune a DIST record after removing its last proven ebuild reference. The planner reads static archive aliases from publisher-generated and legacy GoReleaser ebuilds without evaluating the shell. If any package ebuild uses an eclass, a dynamic source list, or another unrecognized form, the planner keeps records whose references it cannot prove. Library callers can supply complete verified references in `DistfileOwners` for individual distfiles.
