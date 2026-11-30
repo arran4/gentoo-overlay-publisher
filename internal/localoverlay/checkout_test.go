@@ -2,6 +2,7 @@ package localoverlay
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -60,6 +61,63 @@ func TestApplyRejectsSymbolicLinks(t *testing.T) {
 	files, err := os.ReadDir(outside)
 	require.NoError(t, err)
 	require.Empty(t, files)
+}
+
+func TestApplyRechecksInputsAfterStaging(t *testing.T) {
+	for _, tc := range []struct {
+		name, input, before, after string
+	}{
+		{"layout changes", "metadata/layout.conf", "thin-manifests = true\n", "thin-manifests = false\n"},
+		{"retained ebuild changes", "app-misc/example-bin/example-bin-0.9.ebuild", "EAPI=8\n", "EAPI=8\n# another editor\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			directory := t.TempDir()
+			checkout := Checkout{Directory: directory}
+			policy := config.Resolved{GentooOverlay: config.GentooOverlay{
+				Name: "example", Category: "app-misc",
+				ReconcilePolicy: config.ReconcilePolicy{ManifestHashes: []string{"SHA256"}},
+			}}
+			input := filepath.Join(directory, tc.input)
+			require.NoError(t, os.MkdirAll(filepath.Dir(input), 0o755))
+			require.NoError(t, os.WriteFile(input, []byte(tc.before), 0o644))
+			snapshot, err := checkout.Read(policy)
+			require.NoError(t, err)
+			record, err := manifest.NewManifestHasher([]string{"SHA256"}).HashReader("DIST", "example.tar.gz", 3, strings.NewReader("abc"))
+			require.NoError(t, err)
+			plan, err := overlay.Plan(policy, snapshot, overlay.Candidate{
+				Version: "1.0", Ebuild: []byte("EAPI=8\n"), Distfiles: []manifest.ManifestRecord{record},
+			})
+			require.NoError(t, err)
+			require.NotEmpty(t, plan.Edits)
+			for _, edit := range plan.Edits {
+				require.NotEqual(t, tc.input, edit.Path)
+			}
+
+			realGit, err := exec.LookPath("git")
+			require.NoError(t, err)
+			shim := t.TempDir()
+			// Change an input that Git's patch preimage check cannot see.
+			require.NoError(t, os.WriteFile(filepath.Join(shim, "git"), []byte(`#!/bin/sh
+set -eu
+if [ "$1" = diff ]; then
+  printf '%s' "$PUBLISHER_TEST_CHANGED" > "$PUBLISHER_TEST_INPUT"
+fi
+exec "$PUBLISHER_TEST_REAL_GIT" "$@"
+`), 0o755))
+			t.Setenv("PATH", shim+string(os.PathListSeparator)+os.Getenv("PATH"))
+			t.Setenv("PUBLISHER_TEST_REAL_GIT", realGit)
+			t.Setenv("PUBLISHER_TEST_INPUT", input)
+			t.Setenv("PUBLISHER_TEST_CHANGED", tc.after)
+
+			require.ErrorContains(t, checkout.Apply(t.Context(), policy, plan), "snapshot changed")
+			changed, err := os.ReadFile(input)
+			require.NoError(t, err)
+			require.Equal(t, tc.after, string(changed))
+			for _, edit := range plan.Edits {
+				require.NoFileExists(t, filepath.Join(directory, edit.Path))
+			}
+		})
+	}
 }
 
 func TestNeighboringCacheEntriesDoNotAffectLocalApply(t *testing.T) {
