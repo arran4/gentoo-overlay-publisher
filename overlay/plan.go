@@ -133,7 +133,7 @@ func Plan(policy config.Resolved, snapshot Snapshot, candidate Candidate) (Chang
 	}
 	ebuildPath := path.Join(directory, newName)
 	cachePath := path.Join(cacheDir, strings.TrimSuffix(newName, ".ebuild"))
-	previousEbuild := working[ebuildPath]
+	previousEbuild, previousExists := working[ebuildPath]
 	if !bytes.Equal(previousEbuild, candidate.Ebuild) &&
 		bytes.Equal(semanticEbuild(previousEbuild), semanticEbuild(candidate.Ebuild)) &&
 		equalAux(directory, snapshot.Files, candidate.Auxiliary) {
@@ -166,11 +166,12 @@ func Plan(policy config.Resolved, snapshot Snapshot, candidate Candidate) (Chang
 	if err := reconcileMetadata(working, path.Join(directory, "metadata.xml"), policy.MetadataPolicy); err != nil {
 		return ChangeSet{}, err
 	}
-	owners := snapshot.DistfileOwners
-	if len(deleted) > 0 {
-		owners = distfileOwners(snapshot, directory, newName, candidate.Ebuild)
+	superseded := deleted
+	if previousExists && !bytes.Equal(previousEbuild, candidate.Ebuild) {
+		superseded = append(slices.Clone(deleted), newName)
 	}
-	if err := reconcileManifest(working, directory, layout, candidate.Distfiles, deleted, owners, newName); err != nil {
+	obsolete := obsoleteDistfiles(snapshot, directory, superseded, candidate.Ebuild)
+	if err := reconcileManifest(working, directory, layout, candidate.Distfiles, deleted, obsolete); err != nil {
 		return ChangeSet{}, err
 	}
 

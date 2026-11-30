@@ -2,7 +2,6 @@ package overlay
 
 import (
 	"bytes"
-	"maps"
 	"net/url"
 	"path"
 	"slices"
@@ -11,37 +10,56 @@ import (
 	"mvdan.cc/sh/v3/syntax"
 )
 
-// distfileOwners completes the caller's per-file evidence only when every
-// package ebuild has a recognized static source list. An eclass, an unknown
-// top-level statement, or a dynamic source list can hide a retained reference.
-func distfileOwners(snapshot Snapshot, directory, newName string, candidate []byte) map[string][]string {
-	inferred := make(map[string][]string)
-	sources, complete := generatedDistfiles(candidate)
-	for name := range sources {
-		inferred[name] = append(inferred[name], newName)
+// obsoleteDistfiles requires a positive reference from a superseded ebuild and
+// no reference from the candidate or any retained ebuild. Caller-supplied
+// ownership can corroborate an individual name when static evidence is partial.
+func obsoleteDistfiles(snapshot Snapshot, directory string, superseded []string, candidate []byte) map[string]bool {
+	if len(superseded) == 0 {
+		return nil
 	}
+	retained, complete := staticDistfiles(semanticEbuild(candidate))
+	if !complete {
+		// Ownership in the snapshot cannot rule out a reference from the
+		// new ebuild if its source list cannot be determined.
+		return nil
+	}
+	obsolete := make(map[string]bool)
 	for filename, content := range snapshot.Files {
 		if path.Dir(filename) != directory || !strings.HasSuffix(filename, ".ebuild") {
 			continue
 		}
+		removed := slices.Contains(superseded, path.Base(filename))
 		distfiles, ok := generatedDistfiles(content)
 		if !ok {
-			complete = false
+			if !removed {
+				complete = false
+			}
 			continue
 		}
+		references := retained
+		if removed {
+			references = obsolete
+		}
 		for name := range distfiles {
-			inferred[name] = append(inferred[name], path.Base(filename))
+			references[name] = true
 		}
 	}
 
-	owners := make(map[string][]string)
-	maps.Copy(owners, snapshot.DistfileOwners)
-	for name, references := range inferred {
-		if complete || len(owners[name]) > 0 {
-			owners[name] = append(slices.Clone(owners[name]), references...)
+	for name, owners := range snapshot.DistfileOwners {
+		for _, ebuild := range owners {
+			if slices.Contains(superseded, ebuild) {
+				obsolete[name] = true
+			} else {
+				retained[name] = true
+			}
 		}
 	}
-	return owners
+	for name := range obsolete {
+		if retained[name] || !complete && len(snapshot.DistfileOwners[name]) == 0 {
+			delete(obsolete, name)
+		}
+	}
+	return obsolete
 }
 
 func generatedDistfiles(content []byte) (map[string]bool, bool) {
@@ -49,6 +67,10 @@ func generatedDistfiles(content []byte) (map[string]bool, bool) {
 	if !generated {
 		return nil, false
 	}
+	return staticDistfiles(body)
+}
+
+func staticDistfiles(body []byte) (map[string]bool, bool) {
 	file, err := syntax.NewParser(syntax.Variant(syntax.LangBash)).Parse(bytes.NewReader(body), "")
 	if err != nil {
 		return nil, false
@@ -101,6 +123,9 @@ func generatedDistfiles(content []byte) (map[string]bool, bool) {
 		default:
 			return nil, false
 		}
+	}
+	if !seen["SRC_URI"] {
+		return make(map[string]bool), true
 	}
 	return parseGeneratedSourceList(strings.Fields(sourceList))
 }
