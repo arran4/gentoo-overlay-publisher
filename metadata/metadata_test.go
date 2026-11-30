@@ -58,6 +58,66 @@ func TestMetadataPreservesOrderedUnknownContentWhileUpdatingManagedFields(t *tes
 	require.Less(t, strings.Index(text, "longdescription"), strings.Index(text, "remote-id"))
 }
 
+func TestMetadataPreservesNamespacesAndEditsUnqualifiedFields(t *testing.T) {
+	const prefix = `<?xml version="1.0" encoding="UTF-8"?>
+<!-- Before the document -->
+<!DOCTYPE pkgmetadata SYSTEM "https://www.gentoo.org/dtd/metadata.dtd">
+`
+	const suffix = "\n<!-- After the document -->\n"
+	input := prefix + `<pkgmetadata xmlns:ext="urn:gentoo-extension">
+  <ext:use><ext:flag name="feature">Extension flag</ext:flag></ext:use>
+  <use xmlns="urn:other-extension"><flag name="feature">Other namespace</flag></use>
+  <use><flag ext:name="feature">Extension-only attribute</flag><flag name="feature">Old description</flag></use>
+  <maintainer ext:type="external"><email>a@example.org</email></maintainer>
+  <ext:upstream><ext:doc>extension docs</ext:doc></ext:upstream>
+  <upstream><remote-id ext:type="github">org/repo</remote-id></upstream>
+</pkgmetadata>` + suffix
+	doc, err := ParseMetadata([]byte(input))
+	require.NoError(t, err)
+	doc.AddUseFlags([]config.UseFlag{{Flag: "feature", Description: "New description"}})
+	require.NoError(t, doc.AddMaintainers([]config.Maintainer{{Email: "a@example.org", Type: "project"}}))
+	require.NoError(t, doc.SetUpstream("", "https://example.org", []config.RemoteID{{Type: "github", ID: "org/repo"}}))
+	result, err := doc.Render()
+	require.NoError(t, err)
+	text := string(result)
+	require.True(t, strings.HasPrefix(text, prefix))
+	require.True(t, strings.HasSuffix(text, suffix))
+	for _, expected := range []string{
+		`xmlns:ext="urn:gentoo-extension"`,
+		`<ext:use><ext:flag name="feature">Extension flag</ext:flag></ext:use>`,
+		`<use xmlns="urn:other-extension"><flag name="feature">Other namespace</flag></use>`,
+		`<flag ext:name="feature">Extension-only attribute</flag>`,
+		`<flag name="feature">New description</flag>`,
+		`<maintainer ext:type="external" type="project">`,
+		`<ext:upstream><ext:doc>extension docs</ext:doc></ext:upstream>`,
+		`<remote-id ext:type="github">org/repo</remote-id>`,
+		`<remote-id type="github">org/repo</remote-id>`,
+		`<doc>https://example.org</doc>`,
+	} {
+		require.Contains(t, text, expected)
+	}
+	require.NotContains(t, text, `Old description`)
+	parsed, err := ParseMetadata(result)
+	require.NoError(t, err)
+	parsed.AddUseFlags([]config.UseFlag{{Flag: "feature", Description: "New description"}})
+	require.NoError(t, parsed.AddMaintainers([]config.Maintainer{{Email: "a@example.org", Type: "project"}}))
+	require.NoError(t, parsed.SetUpstream("", "https://example.org", []config.RemoteID{{Type: "github", ID: "org/repo"}}))
+	rerun, err := parsed.Render()
+	require.NoError(t, err)
+	require.Equal(t, result, rerun)
+}
+
+func TestMetadataPreservesExistingUseDescriptionMarkup(t *testing.T) {
+	const preserved = `<flag name="peer" xml:space="preserve"><pkg>app-misc/one</pkg>` + " \t " + `<pkg>app-misc/two</pkg><?note kept?> and <cat>net-misc</cat>.</flag>`
+	doc, err := ParseMetadata([]byte("<pkgmetadata>\n  <use>\n    " + preserved + "\n  </use>\n</pkgmetadata>\n"))
+	require.NoError(t, err)
+	doc.AddUseFlags([]config.UseFlag{{Flag: "new", Description: "New USE flag"}})
+	output, err := doc.Render()
+	require.NoError(t, err)
+	require.Contains(t, string(output), preserved)
+	require.Contains(t, string(output), "\n    <flag name=\"new\">New USE flag</flag>\n  </use>")
+}
+
 func TestMetadataAddsMaintainerWithoutDiscardingExistingChildren(t *testing.T) {
 	metadata, err := ParseMetadata([]byte(`<pkgmetadata><maintainer custom="x"><email>a@example.com</email><unknown>keep</unknown></maintainer></pkgmetadata>`))
 	require.NoError(t, err)
@@ -233,6 +293,12 @@ func TestMetadataIdempotency(t *testing.T) {
 }
 
 func TestParseMetadataRejectsMalformedXML(t *testing.T) {
-	_, err := ParseMetadata([]byte("<pkgmetadata>"))
-	require.Error(t, err)
+	for _, input := range []string{
+		`<pkgmetadata>`,
+		`<pkgmetadata><use></upstream></pkgmetadata>`,
+		`<pkgmetadata/></pkgmetadata>`,
+	} {
+		_, err := ParseMetadata([]byte(input))
+		require.Error(t, err, input)
+	}
 }
