@@ -49,6 +49,7 @@ type BuildHint struct {
 	Binary  string   `yaml:"binary"`
 	GOOS    []string `yaml:"goos"`
 	GOARCH  []string `yaml:"goarch"`
+	GOARM   []string `yaml:"goarm"`
 	Targets []string `yaml:"targets"`
 }
 

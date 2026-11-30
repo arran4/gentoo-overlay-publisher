@@ -35,6 +35,9 @@ func elfHeader(machine elf.Machine) []byte {
 	header := make([]byte, 64)
 	copy(header, "\x7fELF")
 	header[4], header[5], header[6] = byte(elf.ELFCLASS64), byte(elf.ELFDATA2LSB), 1
+	if machine == elf.EM_ARM || machine == elf.EM_386 {
+		header[4] = byte(elf.ELFCLASS32)
+	}
 	binary.LittleEndian.PutUint16(header[16:], uint16(elf.ET_EXEC))
 	binary.LittleEndian.PutUint16(header[18:], uint16(machine))
 	return header
@@ -214,6 +217,77 @@ func archiveFixture(t *testing.T) (SelectedRelease, Asset, []byte) {
 	return selected, asset, data
 }
 
+func TestResolveArchivesUsesGoReleaserARMNamesAndMetadata(t *testing.T) {
+	for _, tc := range []struct {
+		name, stem, template, goarm, wantErr string
+		useDist                              bool
+	}{
+		{name: "default published name", stem: "project_1.2.3_linux_armv7"},
+		{name: "legacy published name", stem: "project_1.2.3_linux_arm_7"},
+		{name: "custom published name", stem: "project-arm7", template: "{{ .ProjectName }}-{{ .Arch }}{{ .Arm }}"},
+		{name: "matching local metadata", stem: "project_1.2.3_linux_armv7", goarm: "7", useDist: true},
+		{name: "fallback to public name", stem: "project_1.2.3_linux_armv7", useDist: true},
+		{name: "mismatched local metadata", stem: "project_1.2.3_linux_armv7", goarm: "6", useDist: true, wantErr: "ARM version conflicts with the published archive name"},
+		{name: "unsupported local metadata", stem: "project_1.2.3_linux_armv7", goarm: "8", useDist: true, wantErr: "unsupported ARM version"},
+		{name: "unsupported published name", stem: "project_1.2.3_linux_armv8", wantErr: "no verified GoReleaser Linux binary archives"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			data := archiveWithMembers(t, "release-arm7/project-arm7", elf.EM_ARM, "release-arm7/README.md")
+			asset := assetFromBytes(tc.stem+".tar.gz", data)
+			selected := SelectedRelease{
+				Identity: release.Identity{Repository: repo, Tag: tag, Version: stableVersion},
+				Assets:   []Asset{asset}, UseDist: tc.useDist,
+			}
+			options := ArchiveOptions{Config: Hints{
+				Builds: []BuildHint{
+					{Binary: "project-arm{{ .Arm }}", GOARCH: []string{"arm"}, GOARM: []string{"7,softfloat"}},
+					{ID: "other", Binary: "unrelated", Targets: []string{"linux_arm_6,hardfloat"}},
+				},
+				Archives: []ArchiveHint{{NameTemplate: tc.template, WrapInDirectory: "release-{{ .Arch }}{{ .Arm }}"}},
+			}}
+			if tc.useDist {
+				index := indexedArchive{Name: asset.Name, Path: "dist/" + asset.Name, GOOS: "linux", GOARCH: "arm", GOARM: tc.goarm, Type: "Archive"}
+				index.Extra.Wrapped, index.Extra.Bins = "release-arm7", []string{"project-arm7"}
+				var err error
+				options.ArtifactIndex, err = json.Marshal([]indexedArchive{index})
+				if err != nil {
+					t.Fatal(err)
+				}
+				options.Dist = fstest.MapFS{asset.Name: {Data: data}}
+			}
+			got, err := ResolveArchives(t.Context(), assetsStub{asset.Name: data}, selected, options)
+			if tc.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+					t.Fatalf("got %v, want %s", err, tc.wantErr)
+				}
+				return
+			}
+			if err != nil || len(got.Archives) != 1 {
+				t.Fatalf("archives = %+v, error = %v", got.Archives, err)
+			}
+			archive := got.Archives[0]
+			if archive.GOARCH != "arm" || archive.Variant != "7" || archive.WrappedIn != "release-arm7" ||
+				!slices.Equal(archive.Binaries, []string{"project-arm7"}) {
+				t.Fatalf("unexpected normalized ARM archive: %+v", archive)
+			}
+		})
+	}
+}
+
+func TestResolveArchivesRejectsMultipleARMVariantsForOneArchiveID(t *testing.T) {
+	data := archiveBytes(t, "project", elf.EM_ARM)
+	arm6 := assetFromBytes("project_1.2.3_linux_armv6.tar.gz", data)
+	arm7 := assetFromBytes("project_1.2.3_linux_armv7.tar.gz", data)
+	selected := SelectedRelease{
+		Identity: release.Identity{Repository: repo, Tag: tag, Version: stableVersion},
+		Assets:   []Asset{arm6, arm7},
+	}
+	if _, err := ResolveArchives(t.Context(), assetsStub{arm6.Name: data, arm7.Name: data}, selected, ArchiveOptions{}); err == nil ||
+		!strings.Contains(err.Error(), "multiple Linux archives match archive ID") {
+		t.Fatalf("unexpected ARM archive conflict error: %v", err)
+	}
+}
+
 func TestResolveArchivesUsesLegacyArchiveKeysAndGoTargets(t *testing.T) {
 	data := archiveWithMembers(t, "primary", elf.EM_X86_64, "README.md", "companion")
 	asset := assetFromBytes("project_1.2.3_linux_amd64.tar.gz", data)
@@ -270,7 +344,7 @@ func TestBuildHintTargetsLinux(t *testing.T) {
 		{BuildHint{Targets: []string{"go_first_class"}}, "riscv64", false},
 		{BuildHint{Builder: "rust", Targets: []string{"x86_64-unknown-linux-gnu"}}, "amd64", true},
 	} {
-		if got := tc.build.targetsLinux(tc.arch); got != tc.want {
+		if got := tc.build.targetsLinux(tc.arch, ""); got != tc.want {
 			t.Errorf("build %+v targets Linux %s = %t, want %t", tc.build, tc.arch, got, tc.want)
 		}
 	}
