@@ -4,7 +4,7 @@ The adapter reads GoReleaser-produced releases already published to GitHub. The 
 
 Tagged GoReleaser configuration may provide archive and binary names. The adapter supports the default Linux archive name, simple release placeholders, and tar, tar.gz, tar.xz and ZIP formats. It validates selected assets against SHA256 from GitHub or a published checksum file. It checks archive type, paths, members and executable architecture. Bare binary assets and Linux package formats are outside this adapter's archive selection.
 
-When local GoReleaser evidence is used, `metadata.json` supplies tag, version and commit. `artifacts.json` provides archive IDs and member hints. Each selected local archive must match the public download byte for byte by size and SHA256. Explicit historical selection can fall back to the public assets and ignore unrelated local evidence. An explicit GoReleaser-artifacts selection requires matching local evidence.
+When local GoReleaser evidence is used, `metadata.json` supplies tag, version and commit. `artifacts.json` provides archive IDs and member hints. Each selected local archive must match the public download byte for byte by size and SHA256. When the tagged naming rules independently identify the selected public Linux archives, the index must account for all of them with matching architecture and configured archive IDs. Explicit historical selection can fall back to the public assets and ignore unrelated local evidence. An explicit GoReleaser-artifacts selection requires matching local evidence.
 
 Run the optional public fixture check with:
 
