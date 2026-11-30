@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/arran4/gentoo-overlay-publisher/config"
 	"github.com/arran4/gentoo-overlay-publisher/internal/localoverlay"
+	"github.com/arran4/gentoo-overlay-publisher/manifest"
 	"github.com/arran4/gentoo-overlay-publisher/overlay"
 	"github.com/arran4/gentoo-overlay-publisher/release"
 	"github.com/stretchr/testify/require"
@@ -253,6 +255,148 @@ func TestPublishSkipsClosedReviewBeforePreparingAnotherProposal(t *testing.T) {
 	require.Equal(t, pr.URL, url)
 	require.Equal(t, []string{"1", "2"}, pages)
 	require.NoDirExists(t, target.Checkout.Directory)
+}
+
+func TestPublishRefreshesReviewBeforeUpdatingTheBranch(t *testing.T) {
+	for _, tc := range []struct {
+		name, change, status, wantErr string
+		identical, pushed             bool
+	}{
+		{name: "pull request closed during planning", change: "closed", status: "skipped"},
+		{name: "pull request retargeted during planning", change: "retargeted", wantErr: "ownership or refs changed"},
+		{name: "pull request body edited during planning", change: "unowned", wantErr: "ownership or refs changed"},
+		{name: "pull request closed before no-op", change: "closed", status: "skipped", identical: true},
+		{name: "verified no-op", status: "noop", identical: true},
+		{name: "verified update with delayed PR head", status: "published", pushed: true},
+		{name: "pull request closed after push", change: "closed after push", wantErr: "its pull request closed during publication", pushed: true},
+		{name: "review branch rewound after push", change: "rewound after push", wantErr: "expected commit could not be reverified", pushed: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			repo, remote, checkout := t.TempDir(), t.TempDir(), t.TempDir()
+			run := func(dir string, args ...string) string {
+				t.Helper()
+				out, err := git(ctx, dir, "", args...)
+				require.NoError(t, err, "%v", args)
+				return out
+			}
+			realGit, err := exec.LookPath("git")
+			require.NoError(t, err)
+			shim := t.TempDir()
+			// Route the GitHub Git endpoint to a bare repository. API responses
+			// are still supplied independently by the review transport.
+			require.NoError(t, os.WriteFile(filepath.Join(shim, "git"), []byte(`#!/bin/sh
+exec "$PUBLISHER_TEST_REAL_GIT" -c protocol.file.allow=always -c "url.file://$PUBLISHER_TEST_REMOTE.insteadOf=https://github.com/owner/overlay.git" "$@"
+`), 0o755))
+			t.Setenv("PUBLISHER_TEST_REAL_GIT", realGit)
+			t.Setenv("PUBLISHER_TEST_REMOTE", remote)
+			t.Setenv("PATH", shim+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+			run(repo, "init", "--quiet", "--initial-branch=main")
+			run(repo, "-c", "user.name=Tester", "-c", "user.email=tester@example.com",
+				"-c", "commit.gpgsign=false", "commit", "--quiet", "--allow-empty", "-m", "base")
+			base := run(repo, "rev-parse", "HEAD")
+			policy := config.Resolved{GentooOverlay: config.GentooOverlay{
+				Category: "app-misc", Name: "example",
+				ReconcilePolicy: config.ReconcilePolicy{ManifestHashes: []string{"SHA256"}},
+			}}
+			identity := release.Identity{Repository: "owner/source", Tag: "v1.0"}
+			baseTree := localoverlay.Checkout{Directory: repo, Base: base}
+			snapshot, err := baseTree.Read(policy)
+			require.NoError(t, err)
+			distfile, err := manifest.NewManifestHasher([]string{"SHA256"}).HashReader("DIST", "example.tar.gz", 3, strings.NewReader("abc"))
+			require.NoError(t, err)
+			candidate := func(description string) overlay.ChangeSet {
+				t.Helper()
+				plan, err := overlay.Plan(policy, snapshot, overlay.Candidate{
+					Version: "1.0", Ebuild: []byte("EAPI=8\nDESCRIPTION=\"" + description + "\"\n"),
+					Distfiles: []manifest.ManifestRecord{distfile},
+				})
+				require.NoError(t, err)
+				return plan
+			}
+			plan := candidate("new overlay update")
+			priorPlan := plan
+			if !tc.identical {
+				priorPlan = candidate("previous overlay update")
+			}
+			require.NoError(t, baseTree.Apply(ctx, policy, priorPlan))
+			run(repo, "add", "--", policy.PackageDir())
+			tree := run(repo, "write-tree")
+			branch := ReviewBranch(policy, plan.Version)
+			ref := "refs/heads/" + branch
+			const marker = "Gentoo-Overlay-Publisher: app-misc/example-bin owner/source v1.0"
+			priorHead, err := (Target{Checkout: baseTree}).commitReview(ctx, policy, base, tree, plan.Version, marker)
+			require.NoError(t, err)
+			run(repo, "update-ref", ref, priorHead)
+			run(remote, "clone", "--quiet", "--bare", "file://"+repo, ".")
+			run(checkout, "clone", "--quiet", "--depth=1", "--single-branch", "--branch", "main", "file://"+remote, ".")
+
+			pr := pull{Number: 11, URL: "https://github.com/owner/overlay/pull/11", Body: "<!-- " + marker + " -->", State: "open"}
+			pr.Head.Ref, pr.Head.SHA, pr.Head.Repo.FullName = branch, priorHead, "owner/overlay"
+			pr.Base.Ref, pr.Base.Repo.FullName = "main", "owner/overlay"
+			refreshes := 0
+			target := Target{
+				Checkout: localoverlay.Checkout{Directory: checkout, Base: base},
+				fork:     "owner/overlay", baseRepo: "owner/overlay", baseRef: "main", headDefault: "main", token: "test-token",
+				apiTransport: reviewTransport(func(req *http.Request) (*http.Response, error) {
+					require.Equal(t, http.MethodGet, req.Method)
+					switch req.URL.Path {
+					case "/repos/owner/overlay/pulls":
+						return apiResponse(t, []pull{pr}), nil
+					case "/repos/owner/overlay/pulls/11":
+						refreshes++
+						current := pr
+						switch tc.change {
+						case "closed":
+							current.State = "closed"
+						case "closed after push":
+							if refreshes == 2 {
+								current.State = "closed"
+							}
+						case "rewound after push":
+							if refreshes == 2 {
+								require.NotEqual(t, priorHead, run(remote, "rev-parse", ref))
+								run(remote, "update-ref", ref, priorHead)
+							}
+						case "retargeted":
+							current.Base.Ref = "other-base"
+						case "unowned":
+							current.Body = "new proposal context"
+						}
+						return apiResponse(t, current), nil
+					case "/repos/owner/overlay":
+						return apiResponse(t, repository{DefaultBranch: "main"}), nil
+					default:
+						t.Fatalf("unexpected API request %s", req.URL.Path)
+						return nil, nil
+					}
+				}),
+			}
+			url, status, err := target.Publish(ctx, policy, plan, identity)
+			if tc.wantErr != "" {
+				require.ErrorContains(t, err, tc.wantErr)
+			} else {
+				require.NoError(t, err)
+				require.Equal(t, tc.status, status)
+				require.Equal(t, pr.URL, url)
+			}
+			currentHead := run(remote, "rev-parse", ref)
+			if tc.pushed {
+				require.Equal(t, 2, refreshes)
+				if tc.change == "rewound after push" {
+					require.Equal(t, priorHead, currentHead)
+				} else {
+					require.NotEqual(t, priorHead, currentHead)
+					require.Equal(t, priorHead, run(remote, "rev-parse", currentHead+"^"))
+				}
+			} else {
+				require.Equal(t, 1, refreshes)
+				require.Equal(t, priorHead, currentHead)
+			}
+			require.Equal(t, base, run(remote, "rev-parse", "refs/heads/main"))
+		})
+	}
 }
 
 func TestFindReviewPrefersVerifiedOpenProposalToClosedHistory(t *testing.T) {
