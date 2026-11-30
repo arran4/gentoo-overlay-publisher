@@ -40,6 +40,19 @@ bash "$(dirname "$0")/header-dist-fixture.sh" "$work/dist" "$commit"
 jq -e '.status == "planned" and .release.source == "GoReleaser metadata" and .release.tag == "v0.0.6"' "$work/dist-plan.json" >/dev/null
 diff -u <(jq -r .fingerprint "$work/event-plan.json") <(jq -r .fingerprint "$work/dist-plan.json")
 
+mv "$work/dist/artifacts.json" "$work/full-artifacts.json"
+jq '.[0:1]' "$work/full-artifacts.json" > "$work/dist/artifacts.json"
+if (
+  cd "$work"
+  GITHUB_EVENT_NAME= GITHUB_REPOSITORY=arran4/header "$work/publisher" plan "${target[@]}"
+) > "$work/partial-plan.json" 2> "$work/partial-plan.err"; then
+  printf '%s\n' 'A partial dist index unexpectedly produced a plan.' >&2
+  exit 1
+fi
+grep -F 'dist artifact index omits a selected published Linux archive' "$work/partial-plan.err"
+test -z "$(git -C "$work/overlay" status --porcelain)"
+mv "$work/full-artifacts.json" "$work/dist/artifacts.json"
+
 "$work/publisher" apply --release-repository arran4/header --tag v0.0.6 "${target[@]}" > "$work/apply.json"
 jq -e '.status == "applied" and .release.source == "explicit" and .gentoo_version == "0.0.6"' "$work/apply.json" >/dev/null
 "$work/publisher" apply --release-repository arran4/header --tag v0.0.6 "${target[@]}" > "$work/rerun.json"
@@ -49,6 +62,35 @@ test "$(find "$work/overlay/app-text/header-bin" -type f | wc -l)" -eq 2
 test "$(awk '$1=="DIST" { count++ } END {print count+0}' "$work/overlay/app-text/header-bin/Manifest")" -eq 3
 printf '%s\n' 'Release event, matching GoReleaser dist, and explicit tag resolved the same package plan.'
 
+cat > "$work/playerctl.yaml" <<'YAML'
+version: 1
+gentoo_overlays:
+  - name: go-playerctl
+    category: media-sound
+    license: LGPL-3
+    ids: [default]
+    doexe:
+      - src_id: default
+        src: goplayerctl
+        dst: /usr/bin/goplayerctl-smoke
+    doins:
+      - src_id: default
+        src: data/goplayerctl.bash
+        dst: /usr/share/bash-completion/completions/goplayerctl-smoke
+      - src_id: default
+        src: data/goplayerctl.zsh
+        dst: /usr/share/zsh/site-functions/_goplayerctl-smoke
+    doman: [doc/goplayerctl.1]
+    dodoc: [README.md]
+YAML
+"$work/publisher" apply --release-repository arran4/go-playerctl --tag v0.0.23 \
+  --config "$work/playerctl.yaml" --overlay-dir "$work/overlay" --format=json > "$work/playerctl.json"
+jq -e '.status == "applied" and .release.tag == "v0.0.23" and .package == "media-sound/go-playerctl-bin"' "$work/playerctl.json" >/dev/null
+diff -u <(printf '%s\n' go-playerctl_0.0.23_linux_{amd64,arm64}.tar.gz) \
+  <(awk '$1 == "DIST" {print $2}' "$work/overlay/media-sound/go-playerctl-bin/Manifest")
+test ! -e "$work/overlay/media-sound/go-playerctl-bin/files"
+printf '%s\n' 'Selected both published Linux go-playerctl archives with executable, man page and completion mappings.'
+
 docker create --name "$container" -v /var/db/repos/gentoo "$portage" /bin/true >/dev/null
 docker inspect --format '{{.Name}}' "$container" >/dev/null
 if ! docker run --rm --volumes-from "${container}:ro" \
@@ -57,14 +99,23 @@ if ! docker run --rm --volumes-from "${container}:ro" \
     mkdir -p /etc/portage/repos.conf /etc/portage/package.accept_keywords
     printf "%s\n" "[gentoo]" "location = /var/db/repos/gentoo" > /etc/portage/repos.conf/gentoo.conf
     printf "%s\n" "[gentoo-overlay-publisher-smoke-overlay]" "location = /var/db/repos/smoke" "masters = gentoo" > /etc/portage/repos.conf/smoke.conf
-    printf "%s\n" "=app-text/header-bin-0.0.6 ~amd64" > /etc/portage/package.accept_keywords/smoke
-    emerge --color=n --ask=n --oneshot --verbose =app-text/header-bin-0.0.6::gentoo-overlay-publisher-smoke-overlay
+    printf "%s\n" "=app-text/header-bin-0.0.6 ~amd64" "=media-sound/go-playerctl-bin-0.0.23 ~amd64" > /etc/portage/package.accept_keywords/smoke
+    emerge --color=n --ask=n --oneshot --verbose \
+      =app-text/header-bin-0.0.6::gentoo-overlay-publisher-smoke-overlay \
+      =media-sound/go-playerctl-bin-0.0.23::gentoo-overlay-publisher-smoke-overlay
     test -x /usr/bin/header
     /usr/bin/header --help
     printf "%s\n" "Installed and invoked /usr/bin/header"
+    test -x /usr/bin/goplayerctl-smoke
+    test ! -e /usr/bin/goplayerctl
+    compgen -G "/usr/share/man/man1/goplayerctl.1*"
+    compgen -G "/usr/share/doc/go-playerctl-bin-0.0.23/README.md*"
+    test -f /usr/share/bash-completion/completions/goplayerctl-smoke
+    test -f /usr/share/zsh/site-functions/_goplayerctl-smoke
+    printf "%s\n" "Installed go-playerctl executable, man page, documentation and completions"
   ' > "$work/portage.log" 2>&1; then
   # Public release redirects contain short-lived signed query strings.
   tail -80 "$work/portage.log" | sed -E 's#(https?://[^ ?]+)\?[^ ]*#\1?<redacted>#g'
   exit 1
 fi
-awk '/BLAKE2B.*SHA512|>>> Unpacking |>>> .*merged\.|Installed and invoked/' "$work/portage.log"
+awk '/BLAKE2B.*SHA512|>>> Unpacking |>>> .*merged\.|Installed and invoked|Installed go-playerctl/' "$work/portage.log"
