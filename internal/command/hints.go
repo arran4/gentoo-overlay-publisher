@@ -74,7 +74,13 @@ func runtimeHints(ctx context.Context, o options) (goreleaser.IdentityHints, str
 				return hints, "", errors.New("could not read GitHub release event identity; pass --tag to select an existing release")
 			}
 		} else {
-			hints.Event = goreleaser.ReleaseEvent{Name: "release", Action: payload.Action, Repository: payload.Repository.Name, Tag: payload.Release.Tag}
+			if o.tag == "" && payload.Release.Tag != "" && githubRepo != "" && !strings.EqualFold(githubRepo, payload.Repository.Name) {
+				return hints, "", errors.New("GitHub release event repository differs from the workflow repository; pass --tag to select an existing release")
+			}
+			hints.Event = goreleaser.ReleaseEvent{
+				Name: "release", Action: payload.Action, Repository: payload.Repository.Name, Tag: payload.Release.Tag,
+				Ref: os.Getenv("GITHUB_REF"), Commit: os.Getenv("GITHUB_SHA"),
+			}
 		}
 	}
 	dist := o.dist
