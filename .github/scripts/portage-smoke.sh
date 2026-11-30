@@ -241,6 +241,12 @@ gentoo_overlays:
     category: media-sound
     license: LGPL-3
     ids: [default]
+    eclasses: [bash-completion-r1]
+    useflags:
+      - flag: bash-completion
+        description: Install the Bash completion script
+      - flag: mpris-interface
+        description: Install the MPRIS D-Bus interface XML
     files:
       - glob: data/mpris-dbus-interface.xml
         name_template: mpris/interface.xml
@@ -250,15 +256,17 @@ gentoo_overlays:
         dst: /usr/bin/goplayerctl-smoke
     doins:
       - src_id: default
-        src: data/goplayerctl.bash
-        dst: /usr/share/bash-completion/completions/goplayerctl-smoke
-      - src_id: default
         src: data/goplayerctl.zsh
         dst: /usr/share/zsh/site-functions/_goplayerctl-smoke
       - src: files/mpris/interface.xml
         dst: /usr/share/go-playerctl-smoke/interface.xml
+        use: [mpris-interface]
     doman: [doc/goplayerctl.1]
     dodoc: [README.md]
+    extra_install: |
+      if use bash-completion; then
+        newbashcomp "${WORKDIR}/data/goplayerctl.bash" goplayerctl-smoke
+      fi
 YAML
 "$work/publisher" apply --release-repository arran4/go-playerctl --tag v0.0.23 \
   --config "$work/playerctl.yaml" --overlay-dir "$work/overlay" --format=json > "$work/playerctl.json"
@@ -282,13 +290,16 @@ if ! docker run --rm --volumes-from "${container}:ro" \
   --mount "type=bind,src=$work/overlay,dst=/var/db/repos/smoke,readonly" \
   "$stage3" /bin/bash -euc '
     set -o pipefail
-    mkdir -p /etc/portage/repos.conf /etc/portage/package.accept_keywords
+    mkdir -p /etc/portage/repos.conf /etc/portage/package.accept_keywords /etc/portage/package.use
     printf "%s\n" "[gentoo]" "location = /var/db/repos/gentoo" > /etc/portage/repos.conf/gentoo.conf
     printf "%s\n" "[gentoo-overlay-publisher-smoke-overlay]" "location = /var/db/repos/smoke" "masters = gentoo" > /etc/portage/repos.conf/smoke.conf
-    printf "%s\n" "=app-text/header-bin-0.0.6-r1 ~amd64" "=media-sound/go-playerctl-bin-0.0.23 ~amd64" > /etc/portage/package.accept_keywords/smoke
+    playerctl="=media-sound/go-playerctl-bin-0.0.23"
+    playerctl_use=/etc/portage/package.use/playerctl
+    printf "%s\n" "=app-text/header-bin-0.0.6-r1 ~amd64" "$playerctl ~amd64" > /etc/portage/package.accept_keywords/smoke
+    printf "%s\n" "$playerctl bash-completion mpris-interface" > "$playerctl_use"
     emerge --color=n --ask=n --oneshot --verbose \
       =app-text/header-bin-0.0.6-r1::gentoo-overlay-publisher-smoke-overlay \
-      =media-sound/go-playerctl-bin-0.0.23::gentoo-overlay-publisher-smoke-overlay
+      "$playerctl::gentoo-overlay-publisher-smoke-overlay"
     test -x /usr/bin/header
     /usr/bin/header --help
     printf "%s\n" "Installed and invoked /usr/bin/header"
@@ -296,10 +307,19 @@ if ! docker run --rm --volumes-from "${container}:ro" \
     test ! -e /usr/bin/goplayerctl
     compgen -G "/usr/share/man/man1/goplayerctl.1*"
     compgen -G "/usr/share/doc/go-playerctl-bin-0.0.23/README.md*"
-    test -f /usr/share/bash-completion/completions/goplayerctl-smoke
+    tar -xOf "$(portageq envvar DISTDIR)/go-playerctl_0.0.23_linux_amd64.tar.gz" data/goplayerctl.bash |
+      cmp - /usr/share/bash-completion/completions/goplayerctl-smoke
     test -f /usr/share/zsh/site-functions/_goplayerctl-smoke
     cmp /usr/share/go-playerctl-smoke/interface.xml /var/db/repos/smoke/media-sound/go-playerctl-bin/files/mpris/interface.xml
     printf "%s\n" "Installed go-playerctl executable, man page, documentation, completions and source-derived auxiliary file"
+
+    printf "%s\n" "$playerctl -bash-completion -mpris-interface" > "$playerctl_use"
+    emerge --color=n --ask=n --oneshot --newuse "$playerctl::gentoo-overlay-publisher-smoke-overlay"
+    test ! -e /usr/share/bash-completion/completions/goplayerctl-smoke
+    test ! -e /usr/share/go-playerctl-smoke/interface.xml
+    test -x /usr/bin/goplayerctl-smoke
+    test -f /usr/share/zsh/site-functions/_goplayerctl-smoke
+    printf "%s\n" "Portage USE rebuild omitted the Bash eclass completion and MPRIS XML"
 
     # Stage the foreign binary with Portage. The host binutils are for amd64.
     ln -sfn /var/db/repos/gentoo/profiles/default/linux/arm64/23.0 /etc/portage/make.profile
@@ -317,4 +337,4 @@ if ! docker run --rm --volumes-from "${container}:ro" \
   tail -80 "$work/portage.log" | sed -E 's#(https?://[^ ?]+)\?[^ ]*#\1?<redacted>#g'
   exit 1
 fi
-awk '/BLAKE2B.*SHA512|>>> Unpacking |>>> .*merged\.|Installed and invoked|Installed go-playerctl|Portage fetched only the arm64 header archive/' "$work/portage.log"
+awk '/BLAKE2B.*SHA512|>>> Unpacking |>>> .*merged\.|Installed and invoked|Installed go-playerctl|Portage USE rebuild|Portage fetched only the arm64 header archive/' "$work/portage.log"
