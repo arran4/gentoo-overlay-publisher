@@ -158,8 +158,8 @@ func inspectPath(root *os.Root, name string, directory bool) (bool, error) {
 	return true, nil
 }
 
-// Apply checks a fresh snapshot before submitting one patch to Git. Git checks
-// every preimage before writing files and rejects paths through symbolic links.
+// Apply checks the snapshot before staging the patch and again before writing.
+// Git checks patch preimages and rejects paths through symbolic links.
 func (c Checkout) Apply(ctx context.Context, policy config.Resolved, plan overlay.ChangeSet) error {
 	fresh, err := c.Read(policy)
 	if err != nil {
@@ -226,6 +226,15 @@ func (c Checkout) Apply(ctx context.Context, policy config.Resolved, plan overla
 	}
 	if len(delta) == 0 {
 		return nil
+	}
+	// The patch preimages cover edited files. Layout and retained versions can
+	// also affect planning even though the patch leaves them untouched.
+	ready, err := c.Read(policy)
+	if err != nil {
+		return err
+	}
+	if err := plan.Validate(ready); err != nil {
+		return err
 	}
 	cmd = gitCommand(ctx, "apply", "-p2", "--whitespace=nowarn")
 	cmd.Dir = c.Directory
