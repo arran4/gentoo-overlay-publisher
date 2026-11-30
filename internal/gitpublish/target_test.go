@@ -200,9 +200,9 @@ type reviewTransport func(*http.Request) (*http.Response, error)
 
 func (f reviewTransport) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
 
-func reviewResponse(t *testing.T, pulls []pull) *http.Response {
+func apiResponse(t *testing.T, value any) *http.Response {
 	t.Helper()
-	data, err := json.Marshal(pulls)
+	data, err := json.Marshal(value)
 	require.NoError(t, err)
 	return &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: io.NopCloser(bytes.NewReader(data))}
 }
@@ -241,10 +241,10 @@ func TestPublishSkipsClosedReviewBeforePreparingAnotherProposal(t *testing.T) {
 				older[i].URL = "https://github.com/owner/overlay/pull/" + strconv.Itoa(older[i].Number)
 				older[i].Body = "Unrelated proposal for another release"
 			}
-			return reviewResponse(t, older), nil
+			return apiResponse(t, older), nil
 		}
 		require.Equal(t, "2", page)
-		return reviewResponse(t, []pull{pr}), nil
+		return apiResponse(t, []pull{pr}), nil
 	})
 
 	url, status, err := target.Publish(t.Context(), policy, plan, identity)
@@ -281,7 +281,7 @@ func TestFindReviewPrefersVerifiedOpenProposalToClosedHistory(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			target.apiTransport = reviewTransport(func(req *http.Request) (*http.Response, error) {
 				require.Equal(t, http.MethodGet, req.Method)
-				return reviewResponse(t, tc.pulls), nil
+				return apiResponse(t, tc.pulls), nil
 			})
 			found, err := target.findReview(t.Context(), branch, marker)
 			if tc.error != "" {
@@ -292,4 +292,51 @@ func TestFindReviewPrefersVerifiedOpenProposalToClosedHistory(t *testing.T) {
 			require.Equal(t, tc.want, found)
 		})
 	}
+}
+
+func TestReviewDestinationChecksWritableRepositoryDefault(t *testing.T) {
+	// The review branch can become the fork default after the target is read.
+	const ref = "refs/heads/publisher/example"
+	for _, tc := range []struct {
+		name    string
+		current string
+		expect  string
+	}{
+		{"review branch became default", "publisher/example", "now the destination's default branch"},
+		{"a different branch became default", "stable", ""},
+		{"missing default", "", "invalid default branch"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			target := Target{
+				fork: "owner/writable-fork", baseRepo: "upstream/overlay", baseRef: "main", headDefault: "main",
+				apiTransport: reviewTransport(func(req *http.Request) (*http.Response, error) {
+					require.Equal(t, http.MethodGet, req.Method)
+					require.Equal(t, "/repos/owner/writable-fork", req.URL.Path)
+					return apiResponse(t, repository{DefaultBranch: tc.current}), nil
+				}),
+			}
+			err := target.ensureReviewDestination(t.Context(), ref)
+			if tc.expect == "" {
+				require.NoError(t, err)
+				return
+			}
+			require.ErrorContains(t, err, tc.expect)
+		})
+	}
+}
+
+func TestPushRefusesChangedImplicitPRBaseBeforeGit(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "unopened")
+	target := Target{
+		fork: "owner/writable-fork", baseRepo: "upstream/overlay", baseRef: "main", defaultBase: true,
+		Checkout: localoverlay.Checkout{Directory: dir, Base: strings.Repeat("a", 40)},
+		apiTransport: reviewTransport(func(req *http.Request) (*http.Response, error) {
+			require.Equal(t, http.MethodGet, req.Method)
+			require.Equal(t, "/repos/upstream/overlay", req.URL.Path)
+			return apiResponse(t, repository{DefaultBranch: "stable"}), nil
+		}),
+	}
+	err := target.pushReview(t.Context(), "refs/heads/publisher/review", "", strings.Repeat("b", 40))
+	require.ErrorContains(t, err, "overlay default base branch changed")
+	require.NoDirExists(t, dir)
 }

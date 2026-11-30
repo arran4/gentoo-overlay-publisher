@@ -34,6 +34,7 @@ type Target struct {
 	fork         string
 	baseRepo     string
 	baseRef      string
+	defaultBase  bool
 	headDefault  string
 	token        string
 	apiTransport http.RoundTripper
@@ -85,6 +86,7 @@ func Open(ctx context.Context, cfg config.Resolved, explicitBase, token string) 
 	}
 	if target.baseRef == "" {
 		target.baseRef = base.DefaultBranch
+		target.defaultBase = true
 	}
 	if !validRef(ctx, target.baseRef) || !validRef(ctx, target.headDefault) {
 		return nil, errors.New("invalid overlay base or default branch")
@@ -384,7 +386,7 @@ func (t Target) Publish(ctx context.Context, policy config.Resolved, plan overla
 		if err != nil {
 			return "", "", err
 		}
-		if err := t.pushReview(ctx, forkURL, headRef, remoteHead, commit); err != nil {
+		if err := t.pushReview(ctx, headRef, remoteHead, commit); err != nil {
 			return "", "", err
 		}
 		expectedHead = commit
@@ -422,6 +424,9 @@ func (t Target) Publish(ctx context.Context, policy config.Resolved, plan overla
 	current, err := t.branchTip(ctx, forkURL, headRef)
 	if err != nil || current != expectedHead {
 		return "", "", errors.New("publication branch changed while preparing the overlay pull request")
+	}
+	if err := t.ensureReviewDestination(ctx, headRef); err != nil {
+		return "", "", err
 	}
 
 	var pr pull
@@ -496,12 +501,15 @@ func (t Target) commitReview(ctx context.Context, policy config.Resolved, parent
 	return commit, nil
 }
 
-func (t Target) pushReview(ctx context.Context, remote, ref, previous, commit string) error {
+func (t Target) pushReview(ctx context.Context, ref, previous, commit string) error {
 	if err := t.ensureBase(ctx); err != nil {
 		return err
 	}
-	args, err := reviewPushArgs(ctx, t.Checkout.Directory, remote, ref, previous, commit)
+	args, err := reviewPushArgs(ctx, t.Checkout.Directory, githubURL(t.fork), ref, previous, commit)
 	if err != nil {
+		return err
+	}
+	if err := t.ensureReviewDestination(ctx, ref); err != nil {
 		return err
 	}
 	if _, err := git(ctx, t.Checkout.Directory, t.token, args...); err != nil {
@@ -522,7 +530,38 @@ func reviewPushArgs(ctx context.Context, dir, remote, ref, previous, commit stri
 	return []string{"push", "--quiet", "--force-with-lease=" + ref + ":" + previous, remote, commit + ":" + ref}, nil
 }
 
+func (t Target) ensureReviewDestination(ctx context.Context, ref string) error {
+	current, err := t.currentDefaultBranch(ctx, t.fork)
+	if err != nil {
+		return err
+	}
+	if ref == "refs/heads/"+current {
+		return errors.New("the review branch is now the destination's default branch; choose a separate review branch")
+	}
+	return nil
+}
+
+func (t Target) currentDefaultBranch(ctx context.Context, repo string) (string, error) {
+	var current repository
+	if err := t.api(ctx, "GET", "repos/"+repo, nil, &current); err != nil {
+		return "", fmt.Errorf("could not verify the current default branch: %w", err)
+	}
+	if !validRef(ctx, current.DefaultBranch) {
+		return "", errors.New("GitHub returned an invalid default branch")
+	}
+	return current.DefaultBranch, nil
+}
+
 func (t Target) ensureBase(ctx context.Context) error {
+	if t.defaultBase {
+		current, err := t.currentDefaultBranch(ctx, t.baseRepo)
+		if err != nil {
+			return err
+		}
+		if current != t.baseRef {
+			return errors.New("overlay default base branch changed; rerun to read fresh state")
+		}
+	}
 	base, err := t.branchTip(ctx, githubURL(t.baseRepo), "refs/heads/"+t.baseRef)
 	if err != nil || base != t.Checkout.Base {
 		return errors.New("overlay PR base changed; rerun to read fresh state")
