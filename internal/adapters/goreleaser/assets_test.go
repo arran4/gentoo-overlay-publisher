@@ -353,6 +353,78 @@ func TestBuildHintTargetsLinux(t *testing.T) {
 	}
 }
 
+func TestResolveArchivesHonorsGoReleaserBuildSkip(t *testing.T) {
+	data := archiveBytes(t, "project", elf.EM_X86_64)
+	asset := assetFromBytes("project_1.2.3_linux_amd64.tar.gz", data)
+	selected := SelectedRelease{Identity: release.Identity{Repository: repo, Tag: tag, Version: stableVersion}, Assets: []Asset{asset}}
+	index := indexedArchive{Name: asset.Name, Path: "dist/" + asset.Name, GOOS: "linux", GOARCH: "amd64", Type: "Archive"}
+	index.Extra.ID = "cli"
+	const template = `'{{ .Env.SKIP_COMPANION }}'`
+	const templateError = "templated GoReleaser build skip"
+	for _, tc := range []struct {
+		name, skip, publicError, distError string
+		indexedBinaries                    []string
+	}{
+		{name: "literal true", skip: "true"},
+		{name: "case and whitespace match upstream", skip: `' TRUE '`},
+		{name: "literal false requires the named binary", skip: "false", publicError: "configured executable is missing", distError: "binaries conflict"},
+		{name: "dynamic condition needs the actual archive index", skip: template, publicError: templateError},
+		{name: "dynamic condition rejects missing binary evidence", skip: template, indexedBinaries: []string{}, publicError: templateError, distError: "requires binary names"},
+		{name: "dynamic condition keeps the unconditional binary required", skip: template, indexedBinaries: []string{"companion"}, publicError: templateError, distError: "binaries conflict"},
+		{name: "dynamic condition rejects unrelated names", skip: template, indexedBinaries: []string{"project", "unrelated"}, publicError: templateError, distError: "binaries conflict"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			index := index
+			index.Extra.Bins = tc.indexedBinaries
+			if index.Extra.Bins == nil {
+				index.Extra.Bins = []string{"project"}
+			}
+			indexData, err := json.Marshal([]indexedArchive{index})
+			if err != nil {
+				t.Fatal(err)
+			}
+			file := SourceFile{Commit: commit, Data: []byte(`builds:
+  - id: project
+    binary: project
+  - id: companion
+    binary: companion
+    skip: ` + tc.skip + `
+archives:
+  - id: cli
+    ids: [project, companion]
+`)}
+			config, err := ReadConfig(t.Context(), &sourceStub{files: map[string]SourceFile{".goreleaser.yaml": file}}, commit, "auto")
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, mode := range []struct {
+				name, wantError string
+				useDist         bool
+			}{
+				{name: "published", wantError: tc.publicError},
+				{name: "index", wantError: tc.distError, useDist: true},
+			} {
+				t.Run(mode.name, func(t *testing.T) {
+					selected := selected
+					selected.UseDist = mode.useDist
+					got, err := ResolveArchives(t.Context(), assetsStub{asset.Name: data}, selected, ArchiveOptions{
+						Config: config.Hints, ArtifactIndex: indexData, Dist: fstest.MapFS{asset.Name: {Data: data}},
+					})
+					if mode.wantError != "" {
+						if err == nil || !strings.Contains(err.Error(), mode.wantError) {
+							t.Fatalf("error = %v, want %s", err, mode.wantError)
+						}
+						return
+					}
+					if err != nil || len(got.Archives) != 1 || !slices.Equal(got.Archives[0].Binaries, []string{"project"}) {
+						t.Fatalf("archives = %+v, error = %v", got.Archives, err)
+					}
+				})
+			}
+		})
+	}
+}
+
 func TestSupportsArchiveFormatUsesFirstMatchingLinuxOverride(t *testing.T) {
 	spec := ArchiveHint{Formats: []string{"zip"}, Format: "tar.gz", FormatOverrides: []FormatHint{
 		{Formats: []string{"none"}},
