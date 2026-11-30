@@ -25,7 +25,7 @@ if err != nil {
 // packages[0].PackageDir() == "app-text/header-bin"
 ```
 
-Pass layers in increasing priority, starting with verified existing package conventions, followed by GoReleaser, publisher YAML and explicit overrides. The resolver merges entries with the same ID or matching package and repository destination. Different values may be supplied through a higher-priority layer with the same ID. Duplicate IDs, duplicate destinations, and ambiguous overrides are errors. The result has field-level provenance keyed by YAML path.
+Pass layers in increasing priority, starting with verified existing package conventions, followed by GoReleaser, publisher YAML and explicit overrides. The resolver merges entries with the same ID or matching package and repository destination. Different values may be supplied through a higher-priority layer with the same ID. An explicit `id: default` can target a single entry that omitted its ID, including when the override supplies a different repository or package. Duplicate IDs, duplicate destinations, and ambiguous overrides are errors. The result has field-level provenance keyed by YAML path.
 
 - A new package can derive its name from the verified project name, its category from the `app-misc` default, and its ordinary install directory from the `/usr/bin` default. Supply a Gentoo license explicitly.
 - A GoReleaser entry with an explicit `bindir: /opt/bin` keeps that directory when a publisher layer changes only `description` or a PR setting. Each install family is replaced as one list.
