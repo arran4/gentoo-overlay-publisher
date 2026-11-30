@@ -4,6 +4,7 @@ package version
 import (
 	"cmp"
 	"fmt"
+	"math/big"
 	"regexp"
 	"strconv"
 	"strings"
@@ -40,18 +41,17 @@ const (
 
 type gentooSuffix struct {
 	kind suffixKind
-	val  int
+	val  string
 }
 
 // Version is the parsed Gentoo version value used for ordering,
 // retention buckets, and revision planning.
 type Version struct {
 	value      string
-	baseNum    []int
-	baseNumStr []string
+	numbers    []string
 	baseLetter rune
 	suffixes   []gentooSuffix
-	revision   int
+	revision   string
 }
 
 func (v *Version) Compare(other *Version) int {
@@ -61,7 +61,7 @@ func (v *Version) Compare(other *Version) int {
 	if v == nil {
 		return 0
 	}
-	return cmp.Compare(v.revision, other.revision)
+	return compareDecimal(v.revision, other.revision)
 }
 
 func (v *Version) compareBase(other *Version) int {
@@ -74,28 +74,37 @@ func (v *Version) compareBase(other *Version) int {
 	if other == nil {
 		return 1
 	}
-	if n := cmp.Compare(v.baseNum[0], other.baseNum[0]); n != 0 {
+	if n := compareDecimal(v.numbers[0], other.numbers[0]); n != 0 {
 		return n
 	}
-	for i := 1; i < min(len(v.baseNum), len(other.baseNum)); i++ {
-		left, right := v.baseNumStr[i], other.baseNumStr[i]
+	for i := 1; i < min(len(v.numbers), len(other.numbers)); i++ {
+		left, right := v.numbers[i], other.numbers[i]
 		var n int
 		if strings.HasPrefix(left, "0") || strings.HasPrefix(right, "0") {
 			n = cmp.Compare(strings.TrimRight(left, "0"), strings.TrimRight(right, "0"))
 		} else {
-			n = cmp.Compare(v.baseNum[i], other.baseNum[i])
+			n = compareDecimal(left, right)
 		}
 		if n != 0 {
 			return n
 		}
 	}
-	if n := cmp.Compare(len(v.baseNum), len(other.baseNum)); n != 0 {
+	if n := cmp.Compare(len(v.numbers), len(other.numbers)); n != 0 {
 		return n
 	}
 	if n := cmp.Compare(v.baseLetter, other.baseLetter); n != 0 {
 		return n
 	}
 	return compareGentooSuffixes(v.suffixes, other.suffixes)
+}
+
+func compareDecimal(left, right string) int {
+	left = strings.TrimLeft(left, "0")
+	right = strings.TrimLeft(right, "0")
+	if n := cmp.Compare(len(left), len(right)); n != 0 {
+		return n
+	}
+	return cmp.Compare(left, right)
 }
 
 func (v *Version) GreaterThan(other *Version) bool {
@@ -143,11 +152,8 @@ func compareGentooSuffixes(s1, s2 []gentooSuffix) int {
 		if s1[i].kind > s2[i].kind {
 			return 1
 		}
-		if s1[i].val < s2[i].val {
-			return -1
-		}
-		if s1[i].val > s2[i].val {
-			return 1
+		if n := compareDecimal(s1[i].val, s2[i].val); n != 0 {
+			return n
 		}
 	}
 	return 0
@@ -180,11 +186,14 @@ func (v *Version) String() string {
 	return v.value
 }
 
+// Revision returns the revision as an int, saturating at math.MaxInt. Use
+// WithNextRevision to advance versions whose revisions exceed the int range.
 func (v *Version) Revision() int {
-	if v == nil {
+	if v == nil || v.revision == "" {
 		return 0
 	}
-	return v.revision
+	revision, _ := strconv.Atoi(v.revision)
+	return revision
 }
 
 func (v *Version) WithoutRevision() *Version {
@@ -192,7 +201,7 @@ func (v *Version) WithoutRevision() *Version {
 		return nil
 	}
 	clone := *v
-	clone.revision = 0
+	clone.revision = ""
 	if index := strings.LastIndex(clone.value, "-r"); index >= 0 {
 		clone.value = clone.value[:index]
 	}
@@ -200,16 +209,31 @@ func (v *Version) WithoutRevision() *Version {
 }
 
 func (v *Version) WithRevision(revision int) *Version {
+	if revision <= 0 {
+		return v.WithoutRevision()
+	}
+	return v.withRevision(strconv.Itoa(revision))
+}
+
+// WithNextRevision returns v with a revision one greater than previous's, using
+// the base spelling of v. A nil or unrevised previous version counts as zero.
+func (v *Version) WithNextRevision(previous *Version) *Version {
+	var revision big.Int
+	if previous != nil && previous.revision != "" {
+		revision.SetString(previous.revision, 10)
+	}
+	revision.Add(&revision, big.NewInt(1))
+	return v.withRevision(revision.String())
+}
+
+func (v *Version) withRevision(revision string) *Version {
 	if v == nil {
 		return nil
 	}
-	clone := *v
+	clone := v.WithoutRevision()
 	clone.revision = revision
-	clone.value = clone.WithoutRevision().value
-	if revision > 0 {
-		clone.value += fmt.Sprintf("-r%d", revision)
-	}
-	return &clone
+	clone.value += "-r" + revision
+	return clone
 }
 
 // FromEbuild returns the version from a filename for the given package.
@@ -231,13 +255,7 @@ func fromEbuild(n, prefix string) *Version {
 	}
 
 	value := vStr
-	var rev int
-	if idx := strings.LastIndex(vStr, "-r"); idx != -1 {
-		if parsedRev, err := strconv.Atoi(vStr[idx+2:]); err == nil {
-			rev = parsedRev
-			vStr = vStr[:idx]
-		}
-	}
+	vStr, revision, _ := strings.Cut(vStr, "-r")
 
 	var suffixes []gentooSuffix
 	for {
@@ -246,15 +264,7 @@ func fromEbuild(n, prefix string) *Version {
 			break
 		}
 		kindStr := vStr[loc[2]:loc[3]]
-		valStr := vStr[loc[4]:loc[5]]
-		val := 0
-		if valStr != "" {
-			var err error
-			val, err = strconv.Atoi(valStr)
-			if err != nil {
-				return nil
-			}
-		}
+		val := vStr[loc[4]:loc[5]]
 
 		var kind suffixKind
 		switch kindStr {
@@ -291,28 +301,12 @@ func fromEbuild(n, prefix string) *Version {
 		return nil
 	}
 
-	parts := strings.Split(vStr, ".")
-	var baseNum []int
-	var baseNumStr []string
-	for _, p := range parts {
-		if p == "" {
-			return nil
-		}
-		num, err := strconv.Atoi(p)
-		if err != nil {
-			return nil
-		}
-		baseNum = append(baseNum, num)
-		baseNumStr = append(baseNumStr, p)
-	}
-
 	return &Version{
 		value:      value,
-		baseNum:    baseNum,
-		baseNumStr: baseNumStr,
+		numbers:    strings.Split(vStr, "."),
 		baseLetter: letter,
 		suffixes:   suffixes,
-		revision:   rev,
+		revision:   strings.TrimLeft(revision, "0"),
 	}
 }
 
