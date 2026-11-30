@@ -127,19 +127,23 @@ func parseMetadataElement(decoder *xml.Decoder, start xml.StartElement, namespac
 }
 
 func (m *Metadata) AddMaintainers(maintainers []config.Maintainer) error {
-	m.ensureRoot()
 	for _, maintainer := range maintainers {
 		if maintainer.Email == "" {
 			return errors.New("maintainer email is required")
 		}
+		if typ := maintainer.Type; typ != "" && typ != "person" && typ != "project" {
+			return fmt.Errorf("invalid gentoo maintainer type %q: must be person or project", typ)
+		}
+	}
+
+	m.ensureRoot()
+	for _, maintainer := range maintainers {
 		typ := maintainer.Type
 		if typ == "" {
 			typ = "person"
-		} else if typ != "person" && typ != "project" {
-			return fmt.Errorf("invalid gentoo maintainer type %q: must be person or project", typ)
 		}
 
-		node := m.maintainer(maintainer.Email)
+		node := m.unrestrictedMaintainer(maintainer.Email)
 		if node == nil {
 			node = newMetadataElement("maintainer", xml.Attr{Name: xml.Name{Local: "type"}, Value: typ})
 			node.children = append(node.children, metadataTextElement("email", maintainer.Email))
@@ -154,10 +158,9 @@ func (m *Metadata) AddMaintainers(maintainers []config.Maintainer) error {
 	return nil
 }
 
-func (m *Metadata) maintainer(email string) *metadataNode {
-	m.ensureRoot()
+func (m *Metadata) unrestrictedMaintainer(email string) *metadataNode {
 	for _, node := range m.root.elements("maintainer") {
-		if node.childText("email") == email {
+		if !node.isRestricted() && node.childText("email") == email {
 			return node
 		}
 	}
@@ -176,20 +179,21 @@ func (m *Metadata) MaintainerEmails() []string {
 }
 
 func (m *Metadata) AddUseFlags(flags []config.UseFlag) {
-	m.ensureRoot()
-	if len(flags) == 0 {
-		return
-	}
-	use := m.root.firstElement("use")
-	if use == nil {
-		use = newMetadataElement("use")
-		m.root.appendElement(use)
-	}
 	configured := map[string]string{}
 	for _, flag := range flags {
 		if flag.Description != "" {
 			configured[strings.TrimLeft(flag.Flag, "+-")] = flag.Description
 		}
+	}
+	if len(configured) == 0 {
+		return
+	}
+
+	m.ensureRoot()
+	use := m.defaultUseBlock()
+	if use == nil {
+		use = newMetadataElement("use")
+		m.root.appendElement(use)
 	}
 	names := make([]string, 0, len(configured))
 	for name := range configured {
@@ -197,13 +201,29 @@ func (m *Metadata) AddUseFlags(flags []config.UseFlag) {
 	}
 	slices.Sort(names)
 	for _, name := range names {
-		flag := use.elementByAttr("flag", "name", name)
+		flag := use.unrestrictedFlag(name)
 		if flag == nil {
 			flag = newMetadataElement("flag", xml.Attr{Name: xml.Name{Local: "name"}, Value: name})
 			use.appendElement(flag)
 		}
 		flag.setText(configured[name])
 	}
+}
+
+func (m *Metadata) defaultUseBlock() *metadataNode {
+	var english *metadataNode
+	for _, block := range m.root.elements("use") {
+		lang, explicit := block.attribute(xml.Name{Local: "lang"})
+		xmlLang, xmlExplicit := block.attribute(xml.Name{Space: "xml", Local: "lang"})
+		if !explicit && !xmlExplicit {
+			return block
+		}
+		if english == nil && (!explicit || strings.EqualFold(lang, "en")) &&
+			(!xmlExplicit || strings.EqualFold(xmlLang, "en")) {
+			english = block
+		}
+	}
+	return english
 }
 
 func (m *Metadata) SetLongDescription(desc string) {
@@ -412,15 +432,27 @@ func (n *metadataNode) firstElement(name string) *metadataNode {
 	return elements[0]
 }
 
-func (n *metadataNode) elementByAttr(element, attr, value string) *metadataNode {
-	for _, child := range n.elements(element) {
-		for _, candidate := range child.attrs {
-			if candidate.Name == (xml.Name{Local: attr}) && candidate.Value == value {
-				return child
-			}
+func (n *metadataNode) unrestrictedFlag(name string) *metadataNode {
+	for _, flag := range n.elements("flag") {
+		if value, ok := flag.attribute(xml.Name{Local: "name"}); ok && value == name && !flag.isRestricted() {
+			return flag
 		}
 	}
 	return nil
+}
+
+func (n *metadataNode) isRestricted() bool {
+	_, restricted := n.attribute(xml.Name{Local: "restrict"})
+	return restricted
+}
+
+func (n *metadataNode) attribute(name xml.Name) (string, bool) {
+	for _, attr := range n.attrs {
+		if attr.Name == name {
+			return attr.Value, true
+		}
+	}
+	return "", false
 }
 
 func (n *metadataNode) childText(name string) string {

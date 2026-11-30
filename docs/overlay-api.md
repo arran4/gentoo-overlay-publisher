@@ -12,6 +12,8 @@ The planner retains metadata it does not manage and preserves bytes when policy 
 
 Metadata edits target unqualified Gentoo elements and attributes. Namespaced extensions, document comments, processing instructions and whitespace in existing inline content are preserved when editing other fields.
 
+Configured USE descriptions update unrestricted flags in the default USE block. The editor reuses an explicit English block when there is no unlabelled block. Translated descriptions, version-restricted flags and maintainers retain their scope and content. Configured maintainer updates apply to unrestricted entries.
+
 The planner rejects a snapshot containing two ebuilds for the same package that compare equal under Gentoo version rules. With `conflict_resolution: Overwrite`, a candidate whose version compares equal to a differently named ebuild replaces that file using the candidate's spelling. Its old cache entry is removed, and its Manifest records follow the same verified ownership rules as other removed ebuilds.
 
 Version ordering and revision planning use the full decimal values of numeric components, suffixes and revisions. The `version.Version.Revision` accessor saturates at `math.MaxInt`. Use `WithNextRevision` to advance the full revision while keeping the candidate's base version spelling.
