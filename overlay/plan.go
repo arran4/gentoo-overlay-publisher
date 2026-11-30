@@ -165,6 +165,9 @@ func Plan(policy config.Resolved, snapshot Snapshot, candidate Candidate) (Chang
 		delete(working, path.Join(directory, name))
 		delete(working, path.Join(cacheDir, strings.TrimSuffix(name, ".ebuild")))
 	}
+	if err := checkRetainedAuxiliary(directory, snapshot.Files, candidate.Auxiliary, existing, newName, deleted); err != nil {
+		return ChangeSet{}, err
+	}
 	if err := reconcileMetadata(working, path.Join(directory, "metadata.xml"), policy.MetadataPolicy); err != nil {
 		return ChangeSet{}, err
 	}
@@ -274,4 +277,55 @@ func reconcileMetadata(files map[string][]byte, name string, cfg config.Metadata
 		files[name] = updated
 	}
 	return nil
+}
+
+var filesDirRef = regexp.MustCompile(`\$\{?FILESDIR\}?["']?([^\s"']*)`)
+
+// checkRetainedAuxiliary refuses to change an existing shared auxiliary file
+// when a retained ebuild may install or patch with it. Package auxiliary files
+// are shared across versions, so such an update could silently alter old releases.
+func checkRetainedAuxiliary(directory string, files, incoming map[string][]byte, retained map[string]*version.Version, newName string, deleted []string) error {
+	var changed []string
+	for name, contents := range incoming {
+		if before, ok := files[path.Join(directory, "files", name)]; ok && !bytes.Equal(before, contents) {
+			changed = append(changed, name)
+		}
+	}
+	if len(changed) == 0 {
+		return nil
+	}
+	slices.Sort(changed)
+	for _, ebuild := range slices.Sorted(maps.Keys(retained)) {
+		if ebuild == newName || slices.Contains(deleted, ebuild) {
+			continue
+		}
+		body := string(files[path.Join(directory, ebuild)])
+		for _, aux := range changed {
+			if reason := ebuildAuxiliaryUse(body, aux); reason != "" {
+				return fmt.Errorf("retained ebuild %s %s auxiliary file %s; keep it unchanged or use a release-specific auxiliary path", ebuild, reason, aux)
+			}
+		}
+	}
+	return nil
+}
+
+func ebuildAuxiliaryUse(body, aux string) string {
+	const unknown = "cannot verify that it does not use"
+	for _, line := range strings.Split(body, "\n") {
+		fields := strings.Fields(line)
+		if len(fields) > 0 && (fields[0] == "inherit" || fields[0] == "source" || fields[0] == ".") {
+			return unknown
+		}
+	}
+	for _, m := range filesDirRef.FindAllStringSubmatch(body, -1) {
+		ref := strings.TrimPrefix(m[1], "/")
+		if i := strings.IndexAny(ref, "$`"); i >= 0 {
+			if strings.HasPrefix(aux, ref[:i]) {
+				return unknown
+			}
+		} else if ref == "" || ref == aux || strings.HasPrefix(aux, strings.TrimSuffix(ref, "/")+"/") {
+			return "uses"
+		}
+	}
+	return ""
 }
