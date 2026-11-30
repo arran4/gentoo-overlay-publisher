@@ -51,12 +51,27 @@ func TestReleaseIdentityResolutionMatrix(t *testing.T) {
 	}{
 		{"explicit historical", func(h *IdentityHints, _ *releaseStub) {
 			h.ExplicitTag = tag
-			h.Event = ReleaseEvent{Name: "release", Repository: repo, Tag: "v2.0.0"}
+			h.Event = ReleaseEvent{Name: "release", Repository: repo, Tag: "v2.0.0", Ref: "refs/tags/v2.0.0", Commit: strings.Repeat("b", 40)}
 			h.DistMetadata = distJSON("v2.0.0", strings.Repeat("b", 40), "2.0.0")
 		}, "explicit", false, true, ""},
 		{"release event", func(h *IdentityHints, _ *releaseStub) {
 			h.Event = ReleaseEvent{Name: "release", Action: "published", Repository: repo, Tag: tag}
 		}, "release event", false, false, ""},
+		{"release event with matching ref and commit", func(h *IdentityHints, _ *releaseStub) {
+			h.Event = ReleaseEvent{Name: "release", Action: "published", Repository: repo, Tag: tag,
+				Ref: "refs/tags/" + tag, Commit: strings.ToUpper(commit)}
+		}, "release event", false, false, ""},
+		{"release tag moved after event", func(h *IdentityHints, _ *releaseStub) {
+			h.Event = ReleaseEvent{Name: "release", Action: "published", Repository: repo, Tag: tag,
+				Ref: "refs/tags/" + tag, Commit: strings.Repeat("b", 40)}
+		}, "", false, false, "release event commit does not match"},
+		{"release event and workflow ref conflict", func(h *IdentityHints, _ *releaseStub) {
+			h.Event = ReleaseEvent{Name: "release", Action: "published", Repository: repo, Tag: tag,
+				Ref: "refs/heads/" + tag, Commit: commit}
+		}, "", false, false, "release event tag conflicts with the workflow ref"},
+		{"invalid release event workflow commit", func(h *IdentityHints, _ *releaseStub) {
+			h.Event = ReleaseEvent{Name: "release", Action: "published", Repository: repo, Tag: tag, Commit: "a sensitive workflow value"}
+		}, "", false, false, "invalid workflow commit"},
 		{"release event and matching dist", func(h *IdentityHints, _ *releaseStub) {
 			h.Event = ReleaseEvent{Name: "release", Action: "published", Repository: repo, Tag: tag}
 			h.DistMetadata = distJSON(tag, commit, stableVersion)

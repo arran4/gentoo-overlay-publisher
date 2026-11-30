@@ -45,6 +45,8 @@ type ReleaseEvent struct {
 	Action     string
 	Repository string
 	Tag        string
+	Ref        string
+	Commit     string
 }
 
 type Checkout struct {
@@ -130,6 +132,12 @@ func ResolveIdentity(ctx context.Context, provider PublishedReleases, hints Iden
 			}
 			if hints.Event.Action != "" && hints.Event.Action != "published" && hints.Event.Action != "released" && hints.Event.Action != "prereleased" {
 				return SelectedRelease{}, errors.New("release event is not a publication event")
+			}
+			if hints.Event.Ref != "" && hints.Event.Ref != "refs/tags/"+hints.Event.Tag {
+				return SelectedRelease{}, errors.New("release event tag conflicts with the workflow ref; verify the event or specify --tag")
+			}
+			if hints.Event.Commit != "" && !commitID.MatchString(hints.Event.Commit) {
+				return SelectedRelease{}, errors.New("release event has an invalid workflow commit")
 			}
 			tag, source = hints.Event.Tag, "release event"
 		} else {
@@ -217,6 +225,9 @@ func ResolveIdentity(ctx context.Context, provider PublishedReleases, hints Iden
 	}
 	if source == "Git tag at HEAD" && !strings.EqualFold(hints.Checkout.Commit, published.Commit) {
 		return SelectedRelease{}, errors.New("checkout commit does not match the selected published Git tag")
+	}
+	if source == "release event" && hints.Event.Commit != "" && !strings.EqualFold(hints.Event.Commit, published.Commit) {
+		return SelectedRelease{}, errors.New("release event commit does not match the current published tag; verify the tag or specify --tag")
 	}
 	v := strings.TrimPrefix(tag, "v")
 	if hasDist && (hints.Mode != PublishedAssets || source == "GoReleaser metadata") {
