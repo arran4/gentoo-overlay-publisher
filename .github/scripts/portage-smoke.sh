@@ -70,6 +70,57 @@ test "$(find "$work/overlay/app-text/header-bin" -type f | wc -l)" -eq 2
 test "$(awk '$1=="DIST" { count++ } END {print count+0}' "$work/overlay/app-text/header-bin/Manifest")" -eq 3
 printf '%s\n' 'Release event, matching GoReleaser dist, and explicit tag resolved the same package plan.'
 
+header_dir="$work/overlay/app-text/header-bin"
+awk '$1 == "DIST" && (NF != 7 || $4 != "BLAKE2B" || $6 != "SHA512") {exit 1}' "$header_dir/Manifest"
+cp "$header_dir/header-bin-0.0.6.ebuild" "$work/original-header-0.0.6.ebuild"
+cat > "$header_dir/metadata.xml" <<'XML'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE pkgmetadata SYSTEM "https://www.gentoo.org/dtd/metadata.dtd">
+<pkgmetadata>
+  <!-- Retain this editing note. -->
+  <upstream>
+    <doc>https://github.com/arran4/header</doc>
+  </upstream>
+</pkgmetadata>
+XML
+cat > "$work/header-retention.yaml" <<'YAML'
+version: 1
+gentoo_overlays:
+  - name: header
+    category: app-text
+    description: Inspect HTTP headers from the terminal.
+    long_description: A terminal program for auditing public web metadata.
+    keep_versions: 1
+    version_retention_strategy: keep_latest
+    meta_cache: true
+YAML
+"$work/publisher" apply --release-repository arran4/header --tag v0.0.5 \
+  --config "$work/header-retention.yaml" "${target[@]}" > "$work/header-backfill.json"
+jq -e '.status == "applied" and .gentoo_version == "0.0.5"' "$work/header-backfill.json" >/dev/null
+cmp "$header_dir/header-bin-0.0.6.ebuild" "$work/original-header-0.0.6.ebuild"
+test -f "$header_dir/header-bin-0.0.5.ebuild"
+test -f "$work/overlay/metadata/md5-cache/app-text/header-bin-0.0.5"
+test "$(awk '$1 == "DIST" {count++} END {print count+0}' "$header_dir/Manifest")" -eq 6
+
+"$work/publisher" apply --release-repository arran4/header --tag v0.0.6 \
+  --config "$work/header-retention.yaml" "${target[@]}" > "$work/header-revision.json"
+jq -e '.status == "applied" and .gentoo_version == "0.0.6-r1"' "$work/header-revision.json" >/dev/null
+test -f "$header_dir/header-bin-0.0.6-r1.ebuild"
+test -f "$work/overlay/metadata/md5-cache/app-text/header-bin-0.0.6-r1"
+test ! -e "$work/overlay/metadata/md5-cache/app-text/header-bin-0.0.5"
+test ! -e "$header_dir/header-bin-0.0.5.ebuild"
+test ! -e "$header_dir/header-bin-0.0.6.ebuild"
+diff -u <(printf '%s\n' header_0.0.6_linux_{386,amd64,arm64}.tar.gz) \
+  <(awk '$1 == "DIST" {print $2}' "$header_dir/Manifest")
+grep -F 'Retain this editing note.' "$header_dir/metadata.xml" >/dev/null
+grep -F '<doc>https://github.com/arran4/header</doc>' "$header_dir/metadata.xml" >/dev/null
+grep -F 'A terminal program for auditing public web metadata.' "$header_dir/metadata.xml" >/dev/null
+
+"$work/publisher" apply --release-repository arran4/header --tag v0.0.6 \
+  --config "$work/header-retention.yaml" "${target[@]}" > "$work/header-revision-rerun.json"
+jq -e '.status == "noop" and .gentoo_version == "0.0.6-r1"' "$work/header-revision-rerun.json" >/dev/null
+printf '%s\n' 'Backfilled header v0.0.5, preserved v0.0.6, retained v0.0.6-r1 and confirmed an unchanged rerun.'
+
 cat > "$work/playerctl.yaml" <<'YAML'
 version: 1
 gentoo_overlays:
@@ -107,9 +158,9 @@ if ! docker run --rm --volumes-from "${container}:ro" \
     mkdir -p /etc/portage/repos.conf /etc/portage/package.accept_keywords
     printf "%s\n" "[gentoo]" "location = /var/db/repos/gentoo" > /etc/portage/repos.conf/gentoo.conf
     printf "%s\n" "[gentoo-overlay-publisher-smoke-overlay]" "location = /var/db/repos/smoke" "masters = gentoo" > /etc/portage/repos.conf/smoke.conf
-    printf "%s\n" "=app-text/header-bin-0.0.6 ~amd64" "=media-sound/go-playerctl-bin-0.0.23 ~amd64" > /etc/portage/package.accept_keywords/smoke
+    printf "%s\n" "=app-text/header-bin-0.0.6-r1 ~amd64" "=media-sound/go-playerctl-bin-0.0.23 ~amd64" > /etc/portage/package.accept_keywords/smoke
     emerge --color=n --ask=n --oneshot --verbose \
-      =app-text/header-bin-0.0.6::gentoo-overlay-publisher-smoke-overlay \
+      =app-text/header-bin-0.0.6-r1::gentoo-overlay-publisher-smoke-overlay \
       =media-sound/go-playerctl-bin-0.0.23::gentoo-overlay-publisher-smoke-overlay
     test -x /usr/bin/header
     /usr/bin/header --help
