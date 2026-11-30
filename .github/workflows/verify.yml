@@ -26,6 +26,11 @@ jobs:
         run: |
           go test -race ./...
           go vet ./...
+      - name: Render user documentation and check links
+        run: |
+          python3 -m venv "$RUNNER_TEMP/pages-venv"
+          "$RUNNER_TEMP/pages-venv/bin/python" -m pip install -r .github/scripts/pages-requirements.txt
+          "$RUNNER_TEMP/pages-venv/bin/python" .github/scripts/build-pages.py docs "$RUNNER_TEMP/pages-site"
       - name: Verify public release, overlay changes and Portage install
         env:
           GENTOO_SOURCE_TOKEN: ${{ github.token }}

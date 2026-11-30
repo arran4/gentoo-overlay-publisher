@@ -251,45 +251,52 @@ func (t Target) Publish(ctx context.Context, policy config.Resolved, plan overla
 	if err != nil {
 		return "", "", err
 	}
+	parent := t.Checkout.Base
 	if remoteHead != "" {
 		if _, err := git(ctx, dir, t.token, "fetch", "--quiet", "--no-tags", "--depth=1", forkURL, remoteHead); err != nil {
 			return "", "", errors.New("could not inspect the existing publication branch")
 		}
-		existingTree, _ := git(ctx, dir, "", "rev-parse", remoteHead+"^{tree}")
-		message, _ := git(ctx, dir, "", "show", "-s", "--format=%B", remoteHead)
-		if existingTree != proposedTree || !slices.Contains(strings.Split(message, "\n"), markerKey) {
-			return "", "", errors.New("existing publication branch differs from the fresh plan; review the branch before retrying")
+		existingTree, treeErr := git(ctx, dir, "", "rev-parse", remoteHead+"^{tree}")
+		message, messageErr := git(ctx, dir, "", "show", "-s", "--format=%B", remoteHead)
+		if treeErr != nil || messageErr != nil || !hasMarker(message, markerKey) {
+			return "", "", errors.New("existing publication branch has unverified ownership")
 		}
-		if len(prior) == 1 {
-			if prior[0].Head.SHA != remoteHead {
-				return "", "", errors.New("existing overlay pull request moved while publication was checked")
+		if len(prior) == 1 && prior[0].Head.SHA != remoteHead {
+			return "", "", errors.New("existing overlay pull request moved while publication was checked")
+		}
+		if existingTree == proposedTree {
+			if len(prior) == 1 {
+				return prior[0].URL, "noop", nil
 			}
-			return prior[0].URL, "noop", nil
+		} else {
+			if len(prior) != 1 {
+				return "", "", errors.New("changing a publication branch requires an existing publisher-owned pull request")
+			}
+			if _, err := git(ctx, dir, t.token, "fetch", "--quiet", "--no-tags", "--unshallow", forkURL, remoteHead); err != nil {
+				return "", "", errors.New("could not verify the history of the existing publication branch")
+			}
+			if err := t.verifyReviewHistory(ctx, policy, remoteHead, markerKey); err != nil {
+				return "", "", err
+			}
+			parent = remoteHead
 		}
-	} else {
-		if len(prior) != 0 {
-			return "", "", errors.New("overlay pull request head is missing; inspect the existing PR")
-		}
-		title := policy.CommitMessageTemplate
-		if title == "" {
-			title = "Update " + policy.PackageName() + " to " + plan.Version
-		}
-		name, email := policy.CommitAuthor.Name, policy.CommitAuthor.Email
-		if name == "" {
-			name = "Gentoo Overlay Publisher"
-		}
-		if email == "" {
-			email = "gentoo-overlay-publisher@users.noreply.github.com"
-		}
-		if _, err := git(ctx, dir, "", "-c", "user.name="+name, "-c", "user.email="+email,
-			"-c", "commit.gpgsign=false", "commit", "--quiet", "--no-verify", "-m", title, "-m", markerKey); err != nil {
-			return "", "", errors.New("could not create overlay publication commit")
-		}
-		if err := t.ensureBase(ctx); err != nil {
+	} else if len(prior) != 0 {
+		return "", "", errors.New("overlay pull request head is missing; inspect the existing PR")
+	}
+
+	if remoteHead == "" || parent == remoteHead {
+		commit, err := t.commitReview(ctx, policy, parent, proposedTree, plan.Version, markerKey)
+		if err != nil {
 			return "", "", err
 		}
-		if _, err := git(ctx, dir, t.token, "push", "--quiet", "--force-with-lease="+headRef+":", forkURL, "HEAD:"+headRef); err != nil {
-			return "", "", errors.New("could not create the overlay branch without replacing an existing branch")
+		if err := t.pushReview(ctx, forkURL, headRef, remoteHead, commit); err != nil {
+			return "", "", err
+		}
+		if len(prior) == 1 {
+			if err := t.ensureBase(ctx); err != nil {
+				return "", "", err
+			}
+			return prior[0].URL, "published", nil
 		}
 	}
 	if err := t.ensureBase(ctx); err != nil {
@@ -316,6 +323,76 @@ func (t Target) Publish(ctx context.Context, policy config.Resolved, plan overla
 		return "", "", errors.New("GitHub did not return an overlay pull request URL")
 	}
 	return pr.URL, "published", nil
+}
+
+func hasMarker(message, marker string) bool {
+	return slices.Contains(strings.Split(message, "\n"), marker)
+}
+
+func (t Target) verifyReviewHistory(ctx context.Context, policy config.Resolved, head, marker string) error {
+	dir, base := t.Checkout.Directory, t.Checkout.Base
+	if _, err := git(ctx, dir, "", "merge-base", "--is-ancestor", base, head); err != nil {
+		return errors.New("existing publication branch is not based on the current overlay base; ask a maintainer to review it")
+	}
+	messages, err := git(ctx, dir, "", "log", "--format=%x00%B", base+".."+head, "--")
+	if err != nil || messages == "" {
+		return errors.New("could not verify publication commit history")
+	}
+	for message := range strings.SplitSeq(strings.TrimPrefix(messages, "\x00"), "\x00") {
+		if !hasMarker(message, marker) {
+			return errors.New("existing publication branch contains commits without publisher ownership")
+		}
+	}
+	paths, err := git(ctx, dir, "", "diff", "--name-only", "--no-renames", "-z", base, head, "--")
+	if err != nil {
+		return errors.New("could not verify existing publication paths")
+	}
+	for name := range strings.SplitSeq(strings.TrimSuffix(paths, "\x00"), "\x00") {
+		if !localoverlay.AllowedEdit(policy, name) {
+			return errors.New("existing publication branch contains changes outside the package")
+		}
+	}
+	return nil
+}
+
+func (t Target) commitReview(ctx context.Context, policy config.Resolved, parent, tree, version, marker string) (string, error) {
+	title := policy.CommitMessageTemplate
+	if title == "" {
+		title = "Update " + policy.PackageName() + " to " + version
+	}
+	name, email := policy.CommitAuthor.Name, policy.CommitAuthor.Email
+	if name == "" {
+		name = "Gentoo Overlay Publisher"
+	}
+	if email == "" {
+		email = "gentoo-overlay-publisher@users.noreply.github.com"
+	}
+	commit, err := git(ctx, t.Checkout.Directory, "", "-c", "user.name="+name, "-c", "user.email="+email,
+		"-c", "commit.gpgsign=false", "commit-tree", tree, "-p", parent, "-m", title, "-m", marker)
+	if err != nil || !oidRE.MatchString(commit) {
+		return "", errors.New("could not create overlay publication commit")
+	}
+	return commit, nil
+}
+
+func (t Target) pushReview(ctx context.Context, remote, ref, previous, commit string) error {
+	if err := t.ensureBase(ctx); err != nil {
+		return err
+	}
+	args := []string{"push", "--quiet"}
+	if previous == "" {
+		// An empty lease allows only creation of a previously absent ref.
+		args = append(args, "--force-with-lease="+ref+":")
+	} else {
+		current, err := t.branchTip(ctx, remote, ref)
+		if err != nil || current != previous {
+			return errors.New("publication branch changed while the update was prepared")
+		}
+	}
+	if _, err := git(ctx, t.Checkout.Directory, t.token, append(args, remote, commit+":"+ref)...); err != nil {
+		return errors.New("could not push a new or fast-forward publication branch")
+	}
+	return nil
 }
 
 func (t Target) ensureBase(ctx context.Context) error {
