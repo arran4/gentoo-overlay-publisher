@@ -14,14 +14,17 @@ import (
 )
 
 func runtimeHints(ctx context.Context, o options) (goreleaser.IdentityHints, string, error) {
-	git := func(args ...string) string {
+	git := func(args ...string) []byte {
 		data, err := exec.CommandContext(ctx, "git", args...).Output()
 		if err != nil {
-			return ""
+			return nil
 		}
-		return strings.TrimSpace(string(data))
+		return data
 	}
-	repository := strings.TrimSuffix(git("remote", "get-url", "origin"), ".git")
+	gitText := func(args ...string) string {
+		return strings.TrimSpace(string(git(args...)))
+	}
+	repository := strings.TrimSuffix(gitText("remote", "get-url", "origin"), ".git")
 	if value, ok := strings.CutPrefix(repository, "https://github.com/"); ok {
 		repository = value
 	} else if value, ok := strings.CutPrefix(repository, "git@github.com:"); ok {
@@ -34,7 +37,7 @@ func runtimeHints(ctx context.Context, o options) (goreleaser.IdentityHints, str
 	githubRepo := os.Getenv("GITHUB_REPOSITORY")
 	hints := goreleaser.IdentityHints{
 		Repository: o.releaseRepo, ExplicitTag: o.tag, AllowLatest: o.allowLatest, LatestPrerelease: o.allowPrerelease,
-		Mode: goreleaser.SourceMode(o.source), Checkout: goreleaser.Checkout{Repository: repository, Commit: git("rev-parse", "HEAD")},
+		Mode: goreleaser.SourceMode(o.source), Checkout: goreleaser.Checkout{Repository: repository, Commit: gitText("rev-parse", "HEAD")},
 		Environment: goreleaser.Environment{
 			Repository: githubRepo, RefType: os.Getenv("GITHUB_REF_TYPE"),
 			RefName: os.Getenv("GITHUB_REF_NAME"), GoReleaser: os.Getenv("GORELEASER_CURRENT_TAG"),
@@ -43,7 +46,7 @@ func runtimeHints(ctx context.Context, o options) (goreleaser.IdentityHints, str
 	if hints.Environment.Repository == "" {
 		hints.Environment.Repository = repository
 	}
-	if tags := git("tag", "--points-at", "HEAD"); tags != "" {
+	if tags := gitText("tag", "--points-at", "HEAD"); tags != "" {
 		hints.Checkout.TagsAtHEAD = strings.Split(tags, "\n")
 	}
 	if hints.Repository == "" {
@@ -77,12 +80,40 @@ func runtimeHints(ctx context.Context, o options) (goreleaser.IdentityHints, str
 	dist := o.dist
 	if dist == "" {
 		dist = "dist"
+		if hints.Mode != goreleaser.PublishedAssets && hints.Checkout.Commit != "" &&
+			strings.EqualFold(hints.Checkout.Repository, hints.Repository) {
+			configured := goreleaser.LocalDistHint(o.goreleaserConfig, func(name string) []byte {
+				return git("show", "HEAD:./"+name)
+			})
+			if filepath.IsLocal(configured) && !strings.ContainsAny(configured, "{}\x00\r\n") {
+				dist = configured
+			}
+		}
 	}
-	dist = filepath.ToSlash(filepath.Clean(dist))
-	if data, err := os.ReadFile(filepath.Join(dist, "metadata.json")); err == nil {
+	dist = filepath.Clean(dist)
+	if hints.Mode == goreleaser.PublishedAssets && o.tag != "" {
+		return hints, dist, nil
+	}
+	data, err := readDistMetadata(dist)
+	switch {
+	case err == nil:
 		hints.DistMetadata = data
-	} else if !errors.Is(err, fs.ErrNotExist) && o.source != "github-release" {
+	case errors.Is(err, fs.ErrNotExist), hints.Mode == goreleaser.PublishedAssets:
+	case o.tag != "" && hints.Mode != goreleaser.GoReleaserArtifacts:
+		// Present but unusable evidence is ignored with a warning for an
+		// explicit tag, just like unrelated metadata from a different release.
+		hints.DistMetadata = []byte{}
+	default:
 		return hints, "", errors.New("could not read GoReleaser metadata")
 	}
 	return hints, dist, nil
+}
+
+func readDistMetadata(dist string) ([]byte, error) {
+	root, err := os.OpenRoot(dist)
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	return fs.ReadFile(root.FS(), "metadata.json")
 }

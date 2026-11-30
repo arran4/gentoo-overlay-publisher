@@ -20,6 +20,8 @@ type ArchiveOptions struct {
 	ArtifactIndex []byte
 	Dist          fs.FS
 	DistDirectory string
+	// WorkingDirectory is the producer working directory for index paths.
+	WorkingDirectory string
 }
 
 type AssetReader interface {

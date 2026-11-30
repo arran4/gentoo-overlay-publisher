@@ -95,13 +95,9 @@ func ReadConfig(ctx context.Context, from ConfigSource, commit, mode string) (Co
 		return Config{}, fmt.Errorf("GoReleaser config requires a source repository reader")
 	}
 
-	candidates := []string{".goreleaser.yaml", ".goreleaser.yml"}
-	auto := mode == "" || mode == "auto"
-	if !auto {
-		if !fs.ValidPath(mode) || mode == "." || strings.ContainsAny(mode, "\\:\x00\r\n") || path.Clean(mode) != mode {
-			return Config{}, fmt.Errorf("GoReleaser config path must be relative to the source repository")
-		}
-		candidates = []string{mode}
+	candidates, auto, err := configPaths(mode)
+	if err != nil {
+		return Config{}, err
 	}
 
 	var selected Config
@@ -138,4 +134,43 @@ func ReadConfig(ctx context.Context, from ConfigSource, commit, mode string) (Co
 		return Config{}, fmt.Errorf("GoReleaser config has malformed archive discovery hints")
 	}
 	return selected, nil
+}
+
+// LocalDistHint reads only the optional dist field in a producer checkout.
+// Missing or ambiguous hints leave directory selection to the default or the
+// caller. The release resolver corroborates any metadata found in this directory.
+func LocalDistHint(mode string, read func(string) []byte) string {
+	if mode == "none" {
+		return ""
+	}
+	candidates, _, err := configPaths(mode)
+	if err != nil {
+		return ""
+	}
+	var data []byte
+	for _, name := range candidates {
+		if content := read(name); content != nil {
+			if data != nil {
+				return ""
+			}
+			data = content
+		}
+	}
+	var hint struct {
+		Dist string `yaml:"dist"`
+	}
+	if yaml.Unmarshal(data, &hint) != nil {
+		return ""
+	}
+	return hint.Dist
+}
+
+func configPaths(mode string) ([]string, bool, error) {
+	if mode == "" || mode == "auto" {
+		return []string{".goreleaser.yaml", ".goreleaser.yml"}, true, nil
+	}
+	if !fs.ValidPath(mode) || mode == "." || strings.ContainsAny(mode, "\\:\x00\r\n") || path.Clean(mode) != mode {
+		return nil, false, fmt.Errorf("GoReleaser config path must be relative to the source repository")
+	}
+	return []string{mode}, false, nil
 }
