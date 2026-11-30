@@ -13,14 +13,25 @@ concurrency:
 jobs:
   publish:
     if: github.repository == 'arran4/gentoo-overlay-publisher' && github.ref == 'refs/heads/main'
-    name: Publish twice to the dedicated smoke overlay
+    name: Verify dist-based publication and historical no-op
     environment: overlay-smoke
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v6
+      - name: Check out the published producer ref
+        uses: actions/checkout@v6
         with:
+          repository: arran4/header
+          ref: refs/tags/v0.0.6
           persist-credentials: false
+      - name: Check out the reviewed publisher
+        uses: actions/checkout@v6
+        with:
+          path: .overlay-publisher
+          persist-credentials: false
+      - name: Prepare matching GoReleaser dist evidence
+        shell: bash
+        run: bash .overlay-publisher/.github/scripts/header-dist-fixture.sh dist "$(git rev-parse HEAD)"
       - name: Read the smoke overlay base
         id: base
         shell: bash
@@ -29,21 +40,21 @@ jobs:
           base="$(git ls-remote https://github.com/arran4/gentoo-overlay-publisher-smoke-overlay.git refs/heads/main | cut -f1)"
           test -n "$base"
           printf 'sha=%s\n' "$base" >> "$GITHUB_OUTPUT"
-      - name: Propose the overlay update
+      - name: Publish from matching dist evidence
         id: first
-        uses: ./
+        uses: ./.overlay-publisher
         with:
           source-repository: arran4/header
-          tag: v0.0.6
           overlay-repository: arran4/gentoo-overlay-publisher-smoke-overlay
           package: app-text/header-bin
           license: MIT
           token: ${{ secrets.SMOKE_OVERLAY_TOKEN }}
-      - name: Repeat the same request
+      - name: Repeat with an explicit historical tag
         id: repeat
-        uses: ./
+        uses: ./.overlay-publisher
         with:
           source-repository: arran4/header
+          source: github-release
           tag: v0.0.6
           overlay-repository: arran4/gentoo-overlay-publisher-smoke-overlay
           package: app-text/header-bin
@@ -54,14 +65,32 @@ jobs:
         env:
           EXPECTED_BASE: ${{ steps.base.outputs.sha }}
           FIRST_PR: ${{ steps.first.outputs.pull-request-url }}
+          FIRST_NUMBER: ${{ steps.first.outputs.pull-request-number }}
+          FIRST_BRANCH: ${{ steps.first.outputs.branch }}
+          FIRST_STATUS: ${{ steps.first.outputs.status }}
+          FIRST_TAG: ${{ steps.first.outputs.resolved-tag }}
+          FIRST_TAG_SOURCE: ${{ steps.first.outputs.tag-source }}
           REPEAT_PR: ${{ steps.repeat.outputs.pull-request-url }}
+          REPEAT_TAG: ${{ steps.repeat.outputs.resolved-tag }}
+          REPEAT_TAG_SOURCE: ${{ steps.repeat.outputs.tag-source }}
+          GH_TOKEN: ${{ secrets.SMOKE_OVERLAY_TOKEN }}
           REPEAT_STATUS: ${{ steps.repeat.outputs.status }}
           REPEAT_CHANGED: ${{ steps.repeat.outputs.changed }}
         run: |
           set -euo pipefail
           [[ "$FIRST_PR" =~ ^https://github\.com/arran4/gentoo-overlay-publisher-smoke-overlay/pull/[0-9]+$ ]]
-          [[ "$FIRST_PR" == "$REPEAT_PR" ]]
+          [[ "$FIRST_PR" == "$REPEAT_PR" && "$FIRST_PR" == */"$FIRST_NUMBER" ]]
+          [[ "$FIRST_STATUS" == published || "$FIRST_STATUS" == noop ]]
+          [[ "$FIRST_TAG" == v0.0.6 && "$FIRST_TAG_SOURCE" == "GoReleaser metadata" ]]
+          [[ "$REPEAT_TAG" == "$FIRST_TAG" && "$REPEAT_TAG_SOURCE" == explicit ]]
           [[ "$REPEAT_STATUS" == noop && "$REPEAT_CHANGED" == false ]]
+          overlay=arran4/gentoo-overlay-publisher-smoke-overlay
+          branch="$(git ls-remote "https://github.com/$overlay.git" "refs/heads/$FIRST_BRANCH" | cut -f1)"
+          test -n "$branch"
+          gh api "repos/$overlay/pulls/$FIRST_NUMBER" |
+            jq -e --arg overlay "$overlay" --arg branch "$FIRST_BRANCH" --arg sha "$branch" \
+              '.state == "open" and .head.repo.full_name == $overlay and .head.ref == $branch and
+               .head.sha == $sha and .base.repo.full_name == $overlay and .base.ref == "main"' > /dev/null
           base="$(git ls-remote https://github.com/arran4/gentoo-overlay-publisher-smoke-overlay.git refs/heads/main | cut -f1)"
           test "$base" = "$EXPECTED_BASE"
-          printf 'Reviewed overlay branch and repeated no-op at %s\n' "$FIRST_PR"
+          printf 'Verified %s and historical no-op at %s (%s)\n' "$FIRST_STATUS" "$FIRST_PR" "$branch"

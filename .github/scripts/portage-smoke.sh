@@ -7,7 +7,6 @@ stage3=gentoo/stage3@sha256:b49a69efcf22e141a2cc5e6a08fe75d651463d8ecec0ec055c2d
 portage=gentoo/portage@sha256:ba123797c5c0f8b5c3de0af4cddbaf5878e9d277161dbdb45e740c7d449f7058
 overlay_url=https://github.com/arran4/gentoo-overlay-publisher-smoke-overlay.git
 overlay_commit=311ffad8ef05bc3e8a2f5ff5f7ae669f03254e8f
-fixture=https://github.com/arran4/header/releases/download/v0.0.6
 
 work="$(mktemp -d)"
 container="gentoo-publisher-portage-${work##*.}"
@@ -33,14 +32,7 @@ printf '%s\n' '{"action":"published","repository":{"full_name":"arran4/header"},
 jq -e '.status == "planned" and .release.source == "release event" and .release.tag == "v0.0.6"' "$work/event-plan.json" >/dev/null
 commit="$(jq -r '.release.commit' "$work/event-plan.json")"
 
-mkdir "$work/dist"
-jq -n --arg commit "$commit" '{tag:"v0.0.6",version:"0.0.6",project_name:"header",commit:$commit}' > "$work/dist/metadata.json"
-for arch in 386 amd64 arm64; do
-  archive="header_0.0.6_linux_$arch.tar.gz"
-  curl -fsSL --max-time 90 "$fixture/$archive" -o "$work/dist/$archive"
-  jq -nc --arg arch "$arch" --arg archive "$archive" \
-    '{type:"Archive",name:$archive,path:("dist/"+$archive),goos:"linux",goarch:$arch,extra:{ID:"default",Binaries:["header"]}}'
-done | jq -s . > "$work/dist/artifacts.json"
+bash "$(dirname "$0")/header-dist-fixture.sh" "$work/dist" "$commit"
 (
   cd "$work"
   GITHUB_EVENT_NAME= GITHUB_REPOSITORY=arran4/header "$work/publisher" plan "${target[@]}"
