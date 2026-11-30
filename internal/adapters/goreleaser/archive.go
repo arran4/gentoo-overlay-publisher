@@ -147,7 +147,7 @@ func inspectArchive(input archiveInput, data []byte) (release.Archive, error) {
 	sha512digest := sha512.Sum512(data)
 	return release.Archive{
 		ID: input.id, Name: input.asset.Name, URL: input.asset.URL,
-		GOOS: "linux", GOARCH: input.arch, WrappedIn: wrapped, Size: int64(len(data)),
+		GOOS: "linux", GOARCH: input.arch, Variant: input.arm, WrappedIn: wrapped, Size: int64(len(data)),
 		Hashes:  map[string]string{"SHA256": hash, "SHA512": hex.EncodeToString(sha512digest[:]), "BLAKE2B": hex.EncodeToString(blake[:])},
 		Members: names, Binaries: slices.Compact(binaries),
 	}, nil
