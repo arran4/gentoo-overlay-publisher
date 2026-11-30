@@ -31,19 +31,11 @@ func ParseGoReleaserStanza(label string, data []byte) (Layer, error) {
 // FromTyped creates a preference layer from an in-memory document. Empty lists
 // are preserved. Scalar zero values with omitempty are omitted.
 func FromTyped(label string, overlays ...GentooOverlay) (Layer, error) {
-	result := Layer{label: label}
-	for i, entry := range overlays {
-		node := new(yaml.Node)
-		if err := node.Encode(entry); err != nil {
-			return Layer{}, fmt.Errorf("%s: encode gentoo_overlays[%d]", label, i)
-		}
-		preserveEmptyLists(node, entry)
-		if err := validateEntry(label, i, node); err != nil {
-			return Layer{}, err
-		}
-		result.entries = append(result.entries, node)
+	entries := make([]TypedEntry, len(overlays))
+	for i, overlay := range overlays {
+		entries[i] = TypedEntry{Overlay: overlay}
 	}
-	return result, nil
+	return FromTypedEntries(label, entries...)
 }
 
 func preserveEmptyLists(node *yaml.Node, entry GentooOverlay) {
