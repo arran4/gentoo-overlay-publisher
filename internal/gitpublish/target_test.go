@@ -99,6 +99,12 @@ func TestReviewUpdatesRequireOwnedHistoryAndCurrentBase(t *testing.T) {
 	write(contentPath, "candidate undoing the human edit")
 	require.ErrorContains(t, target.verifyReviewHistory(ctx, policy, commit(human, marker), marker), "without publisher ownership")
 
+	// A similarly named package's cache entry belongs to that package.
+	neighbor := "metadata/md5-cache/app-misc/example-bin-tools-1.0"
+	write(neighbor, "neighboring package cache")
+	require.ErrorContains(t, target.verifyReviewHistory(ctx, policy, commit(second, marker), marker), "outside the package")
+	run(repo, "rm", "--force", "--", neighbor)
+
 	// A review marker alone cannot authorize files outside the package.
 	write("app-text/unrelated/unrelated-1.ebuild", "unrelated content")
 	require.ErrorContains(t, target.verifyReviewHistory(ctx, policy, commit(second, marker), marker), "outside the package")

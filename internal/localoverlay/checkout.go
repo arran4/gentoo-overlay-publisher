@@ -18,6 +18,7 @@ import (
 
 	"github.com/arran4/gentoo-overlay-publisher/config"
 	"github.com/arran4/gentoo-overlay-publisher/overlay"
+	"github.com/arran4/gentoo-overlay-publisher/version"
 )
 
 const maxFileSize = 8 << 20
@@ -79,8 +80,9 @@ func (c Checkout) Read(policy config.Resolved) (overlay.Snapshot, error) {
 		if err != nil {
 			return overlay.Snapshot{}, fmt.Errorf("read existing package cache: %w", err)
 		}
+		pkg := policy.PackageName()
 		for _, entry := range entries {
-			if !strings.HasPrefix(entry.Name(), policy.PackageName()+"-") {
+			if !isPackageCacheEntry(pkg, entry.Name()) {
 				continue
 			}
 			if !entry.Type().IsRegular() {
@@ -261,5 +263,14 @@ func AllowedEdit(policy config.Resolved, name string) bool {
 		return true
 	}
 	cache := path.Join(policy.OverlayPath, "metadata/md5-cache", policy.Category)
-	return path.Dir(name) == cache && strings.HasPrefix(path.Base(name), policy.PackageName()+"-")
+	return path.Dir(name) == cache && isPackageCacheEntry(policy.PackageName(), path.Base(name))
+}
+
+func isPackageCacheEntry(pkg, name string) bool {
+	value, ok := strings.CutPrefix(name, pkg+"-")
+	if !ok {
+		return false
+	}
+	_, err := version.Parse(value)
+	return err == nil
 }
