@@ -117,14 +117,10 @@ func inspectArchive(input archiveInput, data []byte) (release.Archive, error) {
 			return release.Archive{}, errors.New("archive does not identify exactly one executable for its architecture; supply GoReleaser build hints or verified dist metadata")
 		}
 	} else {
-		for _, wanted := range input.bins {
-			wanted = strings.TrimPrefix(wanted, "./")
-			base := path.Base(wanted)
-			if input.stripBinaryDirectory != nil {
-				if *input.stripBinaryDirectory {
-					wanted = base
-				}
-			} else if base != wanted && elfMembers[base] == input.arch {
+		strip := input.stripBinaryDirectory != nil && *input.stripBinaryDirectory
+		for _, binary := range input.bins {
+			wanted := archiveBinaryPath(binary, strip)
+			if base := path.Base(wanted); input.stripBinaryDirectory == nil && base != wanted && elfMembers[base] == input.arch {
 				if elfMembers[wanted] == input.arch {
 					return release.Archive{}, errors.New("GoReleaser binary matches both the original and stripped paths; supply its tagged archive configuration")
 				}
@@ -151,6 +147,23 @@ func inspectArchive(input archiveInput, data []byte) (release.Archive, error) {
 		Hashes:  map[string]string{"SHA256": hash, "SHA512": hex.EncodeToString(sha512digest[:]), "BLAKE2B": hex.EncodeToString(blake[:])},
 		Members: names, Binaries: slices.Compact(binaries),
 	}, nil
+}
+
+func archiveBinaryPath(name string, strip bool) string {
+	name = strings.TrimPrefix(name, "./")
+	if strip {
+		return path.Base(name)
+	}
+	return name
+}
+
+func normalizedBinaryPaths(names []string, strip bool) []string {
+	paths := make([]string, 0, len(names))
+	for _, name := range names {
+		paths = append(paths, archiveBinaryPath(name, strip))
+	}
+	slices.Sort(paths)
+	return slices.Compact(paths)
 }
 
 func validMember(name string) bool {
