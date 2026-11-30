@@ -217,3 +217,49 @@ func TestSecretHandling(t *testing.T) {
 		t.Fatalf("secret appeared in resolved data: %v %s", err, data)
 	}
 }
+
+func TestResolveExplicitDefaultTargetOverridesUnnamedID(t *testing.T) {
+	producer := layer(t, "producer", `gentoo_overlays:
+  - name: header
+    category: app-text
+    bindir: /opt/bin
+    skip_upload: true
+`)
+	override := layer(t, "explicit inputs", `gentoo_overlays:
+  - id: default
+    name: header-bin
+    category: app-text
+    license: MIT
+    repository: {owner: example, name: overlay}
+`)
+	resolved, err := config.Resolve(config.Context{ProjectName: "header"}, producer, override)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(resolved) != 1 {
+		t.Fatalf("expected one merged entry, got %d", len(resolved))
+	}
+	got := resolved[0]
+	if got.ID != "default" || got.PackageDir() != "app-text/header-bin" || got.License != "MIT" ||
+		got.Repository.Owner != "example" || got.Repository.Name != "overlay" ||
+		got.Bindir != "/opt/bin" || !got.SkipUpload.NonPublishing(false) {
+		t.Fatalf("unexpected merged entry: %+v", got)
+	}
+	if got.Provenance["repository.owner"] != "explicit inputs" || got.Provenance["bindir"] != "producer" {
+		t.Fatalf("unexpected provenance: %#v", got.Provenance)
+	}
+}
+
+func TestResolveExplicitDefaultRefusesAmbiguousImplicitIDs(t *testing.T) {
+	producer := layer(t, "producer", `gentoo_overlays:
+  - {name: header, license: MIT}
+  - {name: helper, license: MIT}
+`)
+	override := layer(t, "explicit inputs", `gentoo_overlays:
+  - {id: default, name: header, repository: {owner: example, name: overlay}}
+`)
+	_, err := config.Resolve(config.Context{}, producer, override)
+	if err == nil || !strings.Contains(err.Error(), "ambiguous match") {
+		t.Fatalf("expected an ambiguous implicit-ID match, got %v", err)
+	}
+}
