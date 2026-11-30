@@ -1,6 +1,6 @@
 # GoReleaser release discovery
 
-The adapter reads GoReleaser-produced releases already published to GitHub. The selected tag must identify a published GitHub Release and a Git commit in the producer repository. Select a tag explicitly to target a historical release. Otherwise the adapter tries a published release event, GoReleaser metadata, trusted tag environment, and an exact tag at the producer checkout. Opt-in latest lookup emits a warning and defaults to stable releases.
+The adapter reads GoReleaser-produced releases already published to GitHub. The selected tag must identify a published GitHub Release and a Git commit in the producer repository. Select a tag explicitly to target a historical release. Otherwise the adapter tries a published release event, GoReleaser metadata, trusted tag environment, and an exact tag at the producer checkout. Opt-in latest lookup emits a warning and uses GitHub's latest stable release by default. If prerelease inclusion is also enabled, the adapter checks the full release list and chooses by publication time. Drafts and unpublished entries are excluded.
 
 When GitHub rate-limits release or tagged configuration reads, retry after the limit resets. For authenticated source reads, set `GENTOO_SOURCE_TOKEN` in the CLI or `source-token` in the Action. The source token needs read access to the producer repository. Authentication and permission errors identify which source read failed.
 
