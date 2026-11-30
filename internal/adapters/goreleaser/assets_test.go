@@ -353,6 +353,77 @@ func TestBuildHintTargetsLinux(t *testing.T) {
 	}
 }
 
+func TestResolveArchivesHonorsGoReleaserBuildIgnore(t *testing.T) {
+	for _, tc := range []struct {
+		name, arch, arm, config string
+		machine                 elf.Machine
+		omitsCompanion          bool
+	}{
+		{name: "Linux architecture excluded", arch: "amd64", machine: elf.EM_X86_64, omitsCompanion: true,
+			config: "    ignore: [{goos: linux, goarch: amd64}]\n"},
+		{name: "other platform rules leave Linux enabled", arch: "amd64", machine: elf.EM_X86_64,
+			config: "    ignore: [{goos: windows, goarch: amd64}, {gomips: hardfloat}]\n"},
+		{name: "explicit targets take precedence over exclusions", arch: "amd64", machine: elf.EM_X86_64,
+			config: "    targets: [linux_amd64_v1]\n    ignore: [{goos: linux}]\n"},
+		{name: "generic amd64 archive selects v1", arch: "amd64", machine: elf.EM_X86_64, omitsCompanion: true,
+			config: "    goamd64: [v1, v3]\n    ignore: [{goamd64: v1}]\n"},
+		{name: "explicit AMD64 variant must also fit the default archive name", arch: "amd64", machine: elf.EM_X86_64, omitsCompanion: true,
+			config: "    targets: [linux_amd64_v3]\n"},
+		{name: "numeric GOARM applies to matching archive", arch: "arm", arm: "6", machine: elf.EM_ARM, omitsCompanion: true,
+			config: "    goarm: [6, 7]\n    ignore: [{goarm: 6}]\n"},
+		{name: "different ARM ABI is not excluded", arch: "arm", arm: "7", machine: elf.EM_ARM,
+			config: "    goarm: ['7,softfloat']\n    ignore: [{goarm: '7,hardfloat'}]\n"},
+		{name: "matching ARM ABI is excluded", arch: "arm", arm: "7", machine: elf.EM_ARM, omitsCompanion: true,
+			config: "    goarm: ['7,softfloat']\n    ignore: [{goarm: '7,softfloat'}]\n"},
+		{name: "ignore uses the default 386 variant", arch: "386", machine: elf.EM_386, omitsCompanion: true,
+			config: "    ignore: [{go386: sse2}]\n"},
+		{name: "configured 386 variant replaces the default", arch: "386", machine: elf.EM_386,
+			config: "    go386: [softfloat]\n    ignore: [{go386: sse2}]\n"},
+		{name: "ignore uses the default ARM64 variant", arch: "arm64", machine: elf.EM_AARCH64, omitsCompanion: true,
+			config: "    ignore: [{goarm64: v8.0}]\n"},
+		{name: "ignore uses the default RISC-V variant", arch: "riscv64", machine: elf.EM_RISCV, omitsCompanion: true,
+			config: "    ignore: [{goriscv64: rva20u64}]\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var companion []string
+			binaries := []string{"project"}
+			if !tc.omitsCompanion {
+				companion = []string{"companion"}
+				binaries = []string{"companion", "project"}
+			}
+			data := archiveWithMembers(t, "project", tc.machine, "README.md", companion...)
+			stem := "project_1.2.3_linux_" + tc.arch
+			if tc.arm != "" {
+				stem += "v" + tc.arm
+			}
+			asset := assetFromBytes(stem+".tar.gz", data)
+			file := SourceFile{Commit: commit, Data: []byte("builds:\n" +
+				"  - id: project\n    binary: project\n    goarch: [" + tc.arch + "]\n" +
+				"  - id: companion\n    binary: companion\n    goarch: [" + tc.arch + "]\n" + tc.config +
+				"archives:\n  - id: cli\n    ids: [project, companion]\n")}
+			config, err := ReadConfig(t.Context(), &sourceStub{files: map[string]SourceFile{".goreleaser.yaml": file}}, commit, "auto")
+			if err != nil {
+				t.Fatal(err)
+			}
+			index := indexedArchive{Name: asset.Name, Path: "dist/" + asset.Name, GOOS: "linux", GOARCH: tc.arch, GOARM: tc.arm, Type: "Archive"}
+			index.Extra.ID, index.Extra.Bins = "cli", binaries
+			indexData, err := json.Marshal([]indexedArchive{index})
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, useDist := range []bool{false, true} {
+				selected := SelectedRelease{Identity: release.Identity{Repository: repo, Tag: tag, Version: stableVersion}, Assets: []Asset{asset}, UseDist: useDist}
+				got, err := ResolveArchives(t.Context(), assetsStub{asset.Name: data}, selected, ArchiveOptions{
+					Config: config.Hints, ArtifactIndex: indexData, Dist: fstest.MapFS{asset.Name: {Data: data}},
+				})
+				if err != nil || len(got.Archives) != 1 || !slices.Equal(got.Archives[0].Binaries, binaries) {
+					t.Errorf("useDist = %t, archives = %+v, error = %v, want binaries %q", useDist, got.Archives, err, binaries)
+				}
+			}
+		})
+	}
+}
+
 func TestResolveArchivesHonorsGoReleaserBuildSkip(t *testing.T) {
 	data := archiveBytes(t, "project", elf.EM_X86_64)
 	asset := assetFromBytes("project_1.2.3_linux_amd64.tar.gz", data)
