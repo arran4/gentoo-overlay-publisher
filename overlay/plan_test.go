@@ -51,6 +51,79 @@ func editPaths(plan ChangeSet) []string {
 	return out
 }
 
+func TestPlanRejectsFileAndDirectoryConflicts(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		existing      []string
+		auxiliary     []string
+		first, second string
+		cache         bool
+	}{
+		{name: "two candidate files", auxiliary: []string{"guide", "guide/setup"},
+			first: dir + "/files/guide", second: dir + "/files/guide/setup"},
+		{name: "retained regular file blocks new subpath", existing: []string{dir + "/files/guide"}, auxiliary: []string{"guide/setup"},
+			first: dir + "/files/guide", second: dir + "/files/guide/setup"},
+		{name: "retained subpath blocks new regular file", existing: []string{dir + "/files/guide-notes", dir + "/files/guide/setup"}, auxiliary: []string{"guide"},
+			first: dir + "/files/guide", second: dir + "/files/guide/setup"},
+		{name: "regular file occupies package files directory", existing: []string{dir + "/files"}, auxiliary: []string{"patch"},
+			first: dir + "/files", second: dir + "/files/patch"},
+		{name: "directory occupies generated Manifest", existing: []string{dir + "/Manifest/retained"},
+			first: dir + "/Manifest", second: dir + "/Manifest/retained"},
+		{name: "directory occupies generated cache entry", existing: []string{"metadata/md5-cache/app-misc/foo-bin-1.0/retained"}, cache: true,
+			first: "metadata/md5-cache/app-misc/foo-bin-1.0", second: "metadata/md5-cache/app-misc/foo-bin-1.0/retained"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, thin := range []bool{false, true} {
+				policy := preferences()
+				policy.ThinManifests, policy.MetaCache = &thin, tc.cache
+				snapshot := Snapshot{Revision: "base", Complete: true, Files: make(map[string][]byte)}
+				for _, filename := range tc.existing {
+					snapshot.Files[filename] = []byte("retained")
+				}
+				candidate := releaseCandidate(t, "1.0")
+				candidate.Auxiliary = make(map[string][]byte)
+				for _, filename := range tc.auxiliary {
+					candidate.Auxiliary[filename] = []byte("staged")
+				}
+				candidate.MetaCache = []byte("cache")
+				plan, err := Plan(policy, snapshot, candidate)
+				require.ErrorContains(t, err, "overlay file and directory conflict", "thin=%t", thin)
+				require.ErrorContains(t, err, tc.first)
+				require.ErrorContains(t, err, tc.second)
+				require.Empty(t, plan.Edits)
+			}
+		})
+	}
+}
+
+func TestPlanAllowsFilesWithSharedNamePrefixes(t *testing.T) {
+	snapshot := Snapshot{Revision: "base", Complete: true, Files: map[string][]byte{
+		dir + "/files/guide":         []byte("old guide"),
+		dir + "/files/guide-notes/a": []byte("retained notes"),
+	}}
+	candidate := releaseCandidate(t, "1.0")
+	candidate.Auxiliary = map[string][]byte{"guide": []byte("updated guide")}
+	plan, err := Plan(preferences(), snapshot, candidate)
+	require.NoError(t, err)
+	updated := applySnapshot(snapshot, plan)
+	require.Equal(t, []byte("updated guide"), updated.Files[dir+"/files/guide"])
+	require.Equal(t, []byte("retained notes"), updated.Files[dir+"/files/guide-notes/a"])
+	rerun, err := Plan(preferences(), updated, candidate)
+	require.NoError(t, err)
+	require.Empty(t, rerun.Edits)
+}
+
+func TestChangeSetValidationSeparatesFilesFromOwnershipEvidence(t *testing.T) {
+	const name = "foo-1.0.tar.gz"
+	snapshot := Snapshot{Revision: "base", Complete: true, Files: map[string][]byte{name: nil}}
+	plan, err := Plan(preferences(), snapshot, releaseCandidate(t, "1.0"))
+	require.NoError(t, err)
+	require.NoError(t, plan.Validate(snapshot))
+
+	changed := Snapshot{Revision: snapshot.Revision, Complete: true, DistfileOwners: map[string][]string{name: {}}}
+	require.ErrorContains(t, plan.Validate(changed), "overlay snapshot changed")
+}
+
 func TestOverlayThickReconcileAndRevisionStability(t *testing.T) {
 	policy := preferences()
 	policy.MetaCache = true

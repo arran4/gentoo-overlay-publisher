@@ -62,10 +62,12 @@ func (c ChangeSet) Validate(now Snapshot) error {
 
 func snapshotHash(snapshot Snapshot) [32]byte {
 	hash := sha256.New()
+	fmt.Fprintf(hash, "files:%d:", len(snapshot.Files))
 	for _, name := range slices.Sorted(maps.Keys(snapshot.Files)) {
 		fmt.Fprintf(hash, "%d:%s%d:", len(name), name, len(snapshot.Files[name]))
 		hash.Write(snapshot.Files[name])
 	}
+	fmt.Fprintf(hash, "distfile-owners:%d:", len(snapshot.DistfileOwners))
 	for _, name := range slices.Sorted(maps.Keys(snapshot.DistfileOwners)) {
 		fmt.Fprintf(hash, "%d:%s%d:", len(name), name, len(snapshot.DistfileOwners[name]))
 		owners := slices.Clone(snapshot.DistfileOwners[name])
@@ -176,9 +178,13 @@ func Plan(policy config.Resolved, snapshot Snapshot, candidate Candidate) (Chang
 	}
 
 	result := ChangeSet{BaseRevision: snapshot.Revision, Version: selected.String(), snapshotHash: snapshotHash(snapshot)}
-	for _, name := range slices.Sorted(maps.Keys(working)) {
+	fileNames := slices.Sorted(maps.Keys(working))
+	for _, name := range fileNames {
 		before, ok := snapshot.Files[name]
 		if !ok || !bytes.Equal(working[name], before) {
+			if err := validateFileShape(name, working, fileNames); err != nil {
+				return ChangeSet{}, err
+			}
 			result.Edits = append(result.Edits, Edit{Path: name, Data: bytes.Clone(working[name])})
 		}
 	}
@@ -189,6 +195,22 @@ func Plan(policy config.Resolved, snapshot Snapshot, candidate Candidate) (Chang
 	}
 	slices.SortFunc(result.Edits, func(a, b Edit) int { return strings.Compare(a.Path, b.Path) })
 	return result, nil
+}
+
+// Validate the written file against the final tree, including retained files.
+// Only actual writes need checking, so unrelated snapshot paths remain untouched.
+func validateFileShape(name string, files map[string][]byte, sortedNames []string) error {
+	for parent := path.Dir(name); parent != "."; parent = path.Dir(parent) {
+		if _, exists := files[parent]; exists {
+			return fmt.Errorf("overlay file and directory conflict between %q and %q", parent, name)
+		}
+	}
+	prefix := name + "/"
+	first, _ := slices.BinarySearch(sortedNames, prefix)
+	if first < len(sortedNames) && strings.HasPrefix(sortedNames[first], prefix) {
+		return fmt.Errorf("overlay file and directory conflict between %q and %q", name, sortedNames[first])
+	}
+	return nil
 }
 
 var component = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_+.-]*$`)
