@@ -110,4 +110,5 @@ jobs:
         working-directory: .overlay-publisher
         env:
           GENTOO_SOURCE_TOKEN: ${{ github.token }}
+          GENTOO_OVERLAY_TOKEN: ${{ github.token }}
         run: bash .github/scripts/portage-smoke.sh
