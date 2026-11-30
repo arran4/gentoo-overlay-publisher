@@ -1,8 +1,13 @@
 package gitpublish
 
 import (
+	"bytes"
+	"encoding/json"
+	"io"
+	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -189,4 +194,102 @@ func TestReviewPushLeasesExactRefAndOnlyAllowsFastForward(t *testing.T) {
 	require.ErrorContains(t, push(start, base), "directly extend")
 	require.NoError(t, push(start, next))
 	require.Equal(t, next, run(remoteDir, "rev-parse", ref))
+}
+
+type reviewTransport func(*http.Request) (*http.Response, error)
+
+func (f reviewTransport) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
+
+func reviewResponse(t *testing.T, pulls []pull) *http.Response {
+	t.Helper()
+	data, err := json.Marshal(pulls)
+	require.NoError(t, err)
+	return &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: io.NopCloser(bytes.NewReader(data))}
+}
+
+func TestPublishSkipsClosedReviewBeforePreparingAnotherProposal(t *testing.T) {
+	target := Target{
+		fork: "owner/overlay", baseRepo: "owner/overlay", baseRef: "main", headDefault: "main",
+		token: "test-token", Checkout: localoverlay.Checkout{Directory: filepath.Join(t.TempDir(), "unopened")},
+	}
+	policy := config.Resolved{GentooOverlay: config.GentooOverlay{Category: "app-misc", Name: "example"}}
+	plan := overlay.ChangeSet{Version: "1.0"}
+	identity := release.Identity{Repository: "owner/source", Tag: "v1.0"}
+	branch := ReviewBranch(policy, plan.Version)
+	pr := pull{Number: 101, URL: "https://github.com/owner/overlay/pull/101", Body: "<!-- Gentoo-Overlay-Publisher: app-misc/example-bin owner/source v1.0 -->", State: "closed"}
+	pr.Head.Ref, pr.Head.SHA, pr.Head.Repo.FullName = branch, strings.Repeat("a", 40), "owner/overlay"
+	pr.Base.Ref, pr.Base.Repo.FullName = "main", "owner/overlay"
+
+	var pages []string
+	target.apiTransport = reviewTransport(func(req *http.Request) (*http.Response, error) {
+		require.Equal(t, http.MethodGet, req.Method)
+		require.Equal(t, "api.github.com", req.URL.Host)
+		require.Equal(t, "/repos/owner/overlay/pulls", req.URL.Path)
+		query := req.URL.Query()
+		require.Equal(t, "all", query.Get("state"))
+		require.Equal(t, "owner:"+branch, query.Get("head"))
+		require.Equal(t, "main", query.Get("base"))
+		page := query.Get("page")
+		pages = append(pages, page)
+		if page == "1" {
+			size, err := strconv.Atoi(query.Get("per_page"))
+			require.NoError(t, err)
+			older := make([]pull, size)
+			for i := range older {
+				older[i] = pr
+				older[i].Number = 200 + i
+				older[i].URL = "https://github.com/owner/overlay/pull/" + strconv.Itoa(older[i].Number)
+				older[i].Body = "Unrelated proposal for another release"
+			}
+			return reviewResponse(t, older), nil
+		}
+		require.Equal(t, "2", page)
+		return reviewResponse(t, []pull{pr}), nil
+	})
+
+	url, status, err := target.Publish(t.Context(), policy, plan, identity)
+	require.NoError(t, err)
+	require.Equal(t, "skipped", status)
+	require.Equal(t, pr.URL, url)
+	require.Equal(t, []string{"1", "2"}, pages)
+	require.NoDirExists(t, target.Checkout.Directory)
+}
+
+func TestFindReviewPrefersVerifiedOpenProposalToClosedHistory(t *testing.T) {
+	target := Target{fork: "owner/overlay", baseRepo: "owner/overlay", baseRef: "main"}
+	branch := "publisher/test"
+	marker := "<!-- Gentoo-Overlay-Publisher: app-misc/example-bin owner/source v1.0 -->"
+	pr := pull{Number: 2, URL: "https://github.com/owner/overlay/pull/2", Body: marker, State: "open"}
+	pr.Head.Ref, pr.Head.SHA, pr.Head.Repo.FullName = branch, strings.Repeat("a", 40), "owner/overlay"
+	pr.Base.Ref, pr.Base.Repo.FullName = "main", "owner/overlay"
+	closed := pr
+	closed.State, closed.Number, closed.URL = "closed", 1, "https://github.com/owner/overlay/pull/1"
+	otherRelease := closed
+	otherRelease.Body = "<!-- Gentoo-Overlay-Publisher: app-misc/example-bin owner/source v0.9 -->"
+
+	for _, tc := range []struct {
+		name  string
+		pulls []pull
+		want  *pull
+		error string
+	}{
+		{"open and closed", []pull{closed, pr}, &pr, ""},
+		{"another release's history", []pull{otherRelease}, nil, ""},
+		{"initial PR was never created", nil, nil, ""},
+		{"multiple open proposals", []pull{pr, pr}, nil, "unverified ownership"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			target.apiTransport = reviewTransport(func(req *http.Request) (*http.Response, error) {
+				require.Equal(t, http.MethodGet, req.Method)
+				return reviewResponse(t, tc.pulls), nil
+			})
+			found, err := target.findReview(t.Context(), branch, marker)
+			if tc.error != "" {
+				require.ErrorContains(t, err, tc.error)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, tc.want, found)
+		})
+	}
 }

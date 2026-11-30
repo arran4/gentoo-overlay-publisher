@@ -79,6 +79,6 @@ With no reliable tag, `allow-latest: true` permits a fallback to the latest stab
 
 ## Results and troubleshooting
 
-`status` is `published`, `noop`, or `skipped`. `changed` is true when the publisher creates or updates the proposal. `pull-request-url`, `pull-request-number` and `branch` identify the proposal when one exists. `package`, `resolved-tag`, `resolved-version`, `tag-source` and `warnings` report what the publisher selected.
+`status` is `published`, `noop`, or `skipped`. A previously closed publisher-owned PR returns `skipped` and its existing link. Supply a separate `branch` to propose a new update explicitly. `changed` is true when the publisher creates or updates the proposal. `pull-request-url`, `pull-request-number` and `branch` identify the proposal when one exists. `package`, `resolved-tag`, `resolved-version`, `tag-source` and `warnings` report what the publisher selected.
 
 If publication cannot identify a release, use an explicit tag or check the producer repository and [release evidence](release-adapter.md). If GitHub denies access, check that the destination token can write contents and pull requests to the overlay. Use an isolated workflow with a write credential only for trusted code.

@@ -249,6 +249,9 @@ func execute(ctx context.Context, o options) (report, error) {
 		if err != nil {
 			return report{}, err
 		}
+		if result.Status == "skipped" {
+			result.Warnings = append(result.Warnings, "the existing overlay pull request is closed; choose a new review branch to propose another update")
+		}
 	}
 	return result, nil
 }
