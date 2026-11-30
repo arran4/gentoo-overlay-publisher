@@ -151,6 +151,10 @@ func execute(ctx context.Context, o options) (report, error) {
 	}
 	artifactOptions := goreleaser.ArchiveOptions{Config: upstream.Hints, IDs: policy.IDs, DistDirectory: dist}
 	if selected.UseDist {
+		artifactOptions.WorkingDirectory, err = os.Getwd()
+		if err != nil {
+			return report{}, errors.New("could not identify the GoReleaser working directory")
+		}
 		root, err := os.OpenRoot(dist)
 		if err != nil {
 			return report{}, errors.New("could not open the matching GoReleaser artifact directory")
