@@ -7,6 +7,7 @@ import (
 	"math"
 	"path"
 	"slices"
+	"strings"
 
 	"github.com/arran4/gentoo-overlay-publisher/config"
 	"github.com/arran4/gentoo-overlay-publisher/version"
@@ -14,14 +15,19 @@ import (
 
 func packageVersions(directory, pkg string, files map[string][]byte) (map[string]*version.Version, error) {
 	versions := make(map[string]*version.Version)
-	for name := range files {
+	for _, name := range slices.Sorted(maps.Keys(files)) {
 		if path.Dir(name) != directory {
 			continue
 		}
 		base := path.Base(name)
-		if version, err := version.FromEbuild(base, pkg); err == nil {
-			versions[base] = version
+		if !isVisibleEbuild(base) {
+			continue
 		}
+		parsed, err := version.FromEbuild(base, pkg)
+		if err != nil {
+			return nil, fmt.Errorf("invalid existing ebuild filename %q for package %s", base, pkg)
+		}
+		versions[base] = parsed
 	}
 	order := slices.Sorted(maps.Keys(versions))
 	slices.SortStableFunc(order, func(a, b string) int { return versions[a].Compare(versions[b]) })
@@ -32,6 +38,10 @@ func packageVersions(directory, pkg string, files map[string][]byte) (map[string
 		}
 	}
 	return versions, nil
+}
+
+func isVisibleEbuild(name string) bool {
+	return !strings.HasPrefix(name, ".") && strings.HasSuffix(name, ".ebuild")
 }
 
 func chooseVersion(policy config.Resolved, versions map[string]*version.Version, files map[string][]byte, candidate Candidate, incoming *version.Version) (*version.Version, error) {
