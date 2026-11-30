@@ -16,6 +16,7 @@ import (
 	"os/exec"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -62,19 +63,18 @@ func Open(ctx context.Context, cfg config.Resolved, explicitBase, token string) 
 		return nil, errors.New("provide an overlay repository as GitHub owner/name")
 	}
 	target := &Target{fork: fork, baseRepo: baseRepo, token: token}
-	var base struct {
-		DefaultBranch string `json:"default_branch"`
-	}
+	var base repository
 	if err := target.api(ctx, "GET", "repos/"+baseRepo, nil, &base); err != nil {
 		return nil, err
 	}
 	target.headDefault = base.DefaultBranch
 	if !strings.EqualFold(fork, baseRepo) {
-		var head struct {
-			DefaultBranch string `json:"default_branch"`
-		}
+		var head repository
 		if err := target.api(ctx, "GET", "repos/"+fork, nil, &head); err != nil {
 			return nil, err
+		}
+		if !strings.EqualFold(base.network(baseRepo), head.network(fork)) {
+			return nil, errors.New("overlay head and base repositories must belong to the same GitHub fork network")
 		}
 		target.headDefault = head.DefaultBranch
 	}
@@ -184,12 +184,55 @@ func git(ctx context.Context, dir, token string, args ...string) (string, error)
 	return strings.TrimSpace(string(out)), err
 }
 
+type repository struct {
+	DefaultBranch string `json:"default_branch"`
+	Source        struct {
+		FullName string `json:"full_name"`
+	} `json:"source"`
+}
+
+func (r repository) network(fullName string) string {
+	if r.Source.FullName != "" {
+		return r.Source.FullName
+	}
+	return fullName
+}
+
 type pull struct {
-	URL  string `json:"html_url"`
-	Body string `json:"body"`
-	Head struct {
-		SHA string `json:"sha"`
-	} `json:"head"`
+	URL    string  `json:"html_url"`
+	Number int     `json:"number"`
+	Body   string  `json:"body"`
+	State  string  `json:"state"`
+	Head   pullRef `json:"head"`
+	Base   pullRef `json:"base"`
+}
+
+type pullRef struct {
+	Ref  string `json:"ref"`
+	SHA  string `json:"sha"`
+	Repo struct {
+		FullName string `json:"full_name"`
+	} `json:"repo"`
+}
+
+func (t Target) matchesPull(pr pull, branch, marker, expectedHead string) bool {
+	wantURL := "https://github.com/" + t.baseRepo + "/pull/" + strconv.Itoa(pr.Number)
+	return pr.Number > 0 && strings.EqualFold(wantURL, pr.URL) && pr.State == "open" &&
+		hasMarker(pr.Body, marker) && strings.EqualFold(pr.Head.Repo.FullName, t.fork) && pr.Head.Ref == branch &&
+		strings.EqualFold(pr.Base.Repo.FullName, t.baseRepo) && pr.Base.Ref == t.baseRef &&
+		oidRE.MatchString(pr.Head.SHA) && (expectedHead == "" || pr.Head.SHA == expectedHead)
+}
+
+func (t Target) pullRequestFields(branch, title, body string, draft bool) map[string]any {
+	owner, repo, _ := strings.Cut(t.fork, "/")
+	fields := map[string]any{
+		"title": title, "body": body, "head": owner + ":" + branch, "base": t.baseRef, "draft": draft,
+	}
+	baseOwner, _, _ := strings.Cut(t.baseRepo, "/")
+	if strings.EqualFold(owner, baseOwner) && !strings.EqualFold(t.fork, t.baseRepo) {
+		fields["head_repo"] = repo
+	}
+	return fields
 }
 
 func ReviewBranch(policy config.Resolved, version string) string {
@@ -230,7 +273,7 @@ func (t Target) Publish(ctx context.Context, policy config.Resolved, plan overla
 	}
 	markerKey := "Gentoo-Overlay-Publisher: " + policy.Category + "/" + policy.PackageName() + " " + identity.Repository + " " + identity.Tag
 	prMarker := "<!-- " + markerKey + " -->"
-	if len(prior) > 1 || len(prior) == 1 && !strings.Contains(prior[0].Body, prMarker) {
+	if len(prior) > 1 || len(prior) == 1 && !t.matchesPull(prior[0], branch, prMarker, "") {
 		return "", "", errors.New("the matching overlay pull request has unverified ownership")
 	}
 	dir := t.Checkout.Directory
@@ -266,6 +309,13 @@ func (t Target) Publish(ctx context.Context, policy config.Resolved, plan overla
 		}
 		if existingTree == proposedTree {
 			if len(prior) == 1 {
+				if err := t.ensureBase(ctx); err != nil {
+					return "", "", err
+				}
+				current, err := t.branchTip(ctx, forkURL, headRef)
+				if err != nil || current != remoteHead {
+					return "", "", errors.New("publication branch changed while checking for a no-op")
+				}
 				return prior[0].URL, "noop", nil
 			}
 		} else {
@@ -284,6 +334,7 @@ func (t Target) Publish(ctx context.Context, policy config.Resolved, plan overla
 		return "", "", errors.New("overlay pull request head is missing; inspect the existing PR")
 	}
 
+	expectedHead := remoteHead
 	if remoteHead == "" || parent == remoteHead {
 		commit, err := t.commitReview(ctx, policy, parent, proposedTree, plan.Version, markerKey)
 		if err != nil {
@@ -292,6 +343,7 @@ func (t Target) Publish(ctx context.Context, policy config.Resolved, plan overla
 		if err := t.pushReview(ctx, forkURL, headRef, remoteHead, commit); err != nil {
 			return "", "", err
 		}
+		expectedHead = commit
 		if len(prior) == 1 {
 			if err := t.ensureBase(ctx); err != nil {
 				return "", "", err
@@ -306,21 +358,19 @@ func (t Target) Publish(ctx context.Context, policy config.Resolved, plan overla
 		" from " + identity.Source + ". Gentoo version " + plan.Version + "."
 	draft := policy.Repository.PullRequest.Draft == nil || *policy.Repository.PullRequest.Draft
 	var pr pull
-	err = t.api(ctx, "POST", endpoint, map[string]any{
-		"title": "Update " + policy.Category + "/" + policy.PackageName() + " to " + plan.Version,
-		"body":  body, "head": owner + ":" + branch, "base": t.baseRef, "draft": draft,
-	}, &pr)
+	title := "Update " + policy.Category + "/" + policy.PackageName() + " to " + plan.Version
+	err = t.api(ctx, "POST", endpoint, t.pullRequestFields(branch, title, body, draft), &pr)
 	if err != nil {
 		// A retry may have to recover after transient errors or concurrent calls.
 		var now []pull
 		if readErr := t.api(ctx, "GET", endpoint+"?"+query.Encode(), nil, &now); readErr == nil &&
-			len(now) == 1 && strings.Contains(now[0].Body, prMarker) {
+			len(now) == 1 && t.matchesPull(now[0], branch, prMarker, expectedHead) {
 			return now[0].URL, "published", nil
 		}
 		return "", "", errors.New("overlay branch exists but pull request creation was not confirmed; rerun to recover")
 	}
-	if pr.URL == "" {
-		return "", "", errors.New("GitHub did not return an overlay pull request URL")
+	if !t.matchesPull(pr, branch, prMarker, expectedHead) {
+		return "", "", errors.New("GitHub returned a pull request with unexpected overlay ownership or refs")
 	}
 	return pr.URL, "published", nil
 }
@@ -379,20 +429,26 @@ func (t Target) pushReview(ctx context.Context, remote, ref, previous, commit st
 	if err := t.ensureBase(ctx); err != nil {
 		return err
 	}
-	args := []string{"push", "--quiet"}
-	if previous == "" {
-		// An empty lease allows only creation of a previously absent ref.
-		args = append(args, "--force-with-lease="+ref+":")
-	} else {
-		current, err := t.branchTip(ctx, remote, ref)
-		if err != nil || current != previous {
-			return errors.New("publication branch changed while the update was prepared")
-		}
+	args, err := reviewPushArgs(ctx, t.Checkout.Directory, remote, ref, previous, commit)
+	if err != nil {
+		return err
 	}
-	if _, err := git(ctx, t.Checkout.Directory, t.token, append(args, remote, commit+":"+ref)...); err != nil {
-		return errors.New("could not push a new or fast-forward publication branch")
+	if _, err := git(ctx, t.Checkout.Directory, t.token, args...); err != nil {
+		return errors.New("could not push the publication branch; verify its current head and rerun")
 	}
 	return nil
+}
+
+func reviewPushArgs(ctx context.Context, dir, remote, ref, previous, commit string) ([]string, error) {
+	if previous != "" {
+		parent, err := git(ctx, dir, "", "rev-parse", "--verify", commit+"^")
+		if err != nil || parent != previous {
+			return nil, errors.New("publication commit must directly extend the verified branch head")
+		}
+	}
+	// The lease checks the exact ref at push time. The parent check limits an
+	// existing ref to a fast-forward; an empty lease permits creation only.
+	return []string{"push", "--quiet", "--force-with-lease=" + ref + ":" + previous, remote, commit + ":" + ref}, nil
 }
 
 func (t Target) ensureBase(ctx context.Context) error {
