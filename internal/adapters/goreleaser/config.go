@@ -41,6 +41,14 @@ type Hints struct {
 	Builds      []BuildHint   `yaml:"builds"`
 	Archives    []ArchiveHint `yaml:"archives"`
 	Release     ReleaseHint   `yaml:"release"`
+	Checksum    ChecksumHint  `yaml:"checksum"`
+}
+
+type ChecksumHint struct {
+	NameTemplate string `yaml:"name_template"`
+	Algorithm    string `yaml:"algorithm"`
+	Split        bool   `yaml:"split"`
+	Disable      bool   `yaml:"disable"`
 }
 
 type BuildHint struct {
