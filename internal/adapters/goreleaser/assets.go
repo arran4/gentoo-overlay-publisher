@@ -424,6 +424,11 @@ func binaryHints(builds []BuildHint, archive ArchiveHint, project string, identi
 		return nil, nil, true, nil
 	}
 	restrictIDs := len(archive.IDs) > 0 || len(archive.Builds) > 0
+	variant := arm
+	if arch == "amd64" && archive.NameTemplate == "" {
+		// Only GoReleaser's baseline v1 omits the AMD64 suffix by default.
+		variant = "v1"
+	}
 	for _, build := range builds {
 		// GoReleaser trims and case-folds the rendered value before checking
 		// for true. A template's outcome must come from the actual release.
@@ -434,7 +439,7 @@ func binaryHints(builds []BuildHint, archive ArchiveHint, project string, identi
 		if id == "" {
 			id = project
 		}
-		if restrictIDs && !slices.Contains(archive.IDs, id) && !slices.Contains(archive.Builds, id) || !build.targetsLinux(arch, arm) {
+		if restrictIDs && !slices.Contains(archive.IDs, id) && !slices.Contains(archive.Builds, id) || !build.targetsLinux(arch, variant) {
 			continue
 		}
 		covered = true
@@ -457,29 +462,70 @@ func binaryHints(builds []BuildHint, archive ArchiveHint, project string, identi
 	return slices.Compact(required), slices.Compact(conditional), covered, nil
 }
 
-func (build BuildHint) targetsLinux(arch, arm string) bool {
+func (build BuildHint) targetsLinux(arch, variant string) bool {
 	goBuilder := build.Builder == "" || build.Builder == "go"
 	defaultGoArch := arch == "386" || arch == "amd64" || arch == "arm64"
 	if goBuilder && len(build.Targets) > 0 {
+		// Explicit targets bypass GoReleaser's generated matrix and ignore rules.
 		return slices.ContainsFunc(build.Targets, func(target string) bool {
 			if target == "go_first_class" || target == "go_118_first_class" {
 				return defaultGoArch || arch == "arm"
 			}
 			os, rest, _ := strings.Cut(target, "_")
-			targetArch, variant, _ := strings.Cut(rest, "_")
-			targetARM, _, _ := strings.Cut(variant, ",")
-			return os == "linux" && targetArch == arch && (arm == "" || targetARM == "" || targetARM == arm)
+			targetArch, setting, _ := strings.Cut(rest, "_")
+			targetVariant, _, _ := strings.Cut(setting, ",")
+			return os == "linux" && targetArch == arch && (variant == "" || targetVariant == "" || targetVariant == variant)
 		})
 	}
 	if len(build.GOOS) > 0 && !slices.Contains(build.GOOS, "linux") {
 		return false
 	}
-	if len(build.GOARCH) > 0 {
-		return slices.Contains(build.GOARCH, arch) && (!goBuilder || arm == "" || len(build.GOARM) == 0 ||
-			slices.ContainsFunc(build.GOARM, func(setting string) bool {
-				version, _, _ := strings.Cut(setting, ",")
-				return version == arm
-			}))
+	if len(build.GOARCH) > 0 && !slices.Contains(build.GOARCH, arch) {
+		return false
 	}
-	return !goBuilder || defaultGoArch
+	if !goBuilder {
+		return true
+	}
+	if len(build.GOARCH) == 0 && !defaultGoArch {
+		return false
+	}
+	return slices.ContainsFunc(build.matrixVariants(arch), func(setting string) bool {
+		version, _, _ := strings.Cut(setting, ",")
+		return (variant == "" || version == variant) && !slices.ContainsFunc(build.Ignore, func(rule BuildIgnore) bool {
+			return rule.matchesLinux(arch, setting)
+		})
+	})
+}
+
+func (build BuildHint) matrixVariants(arch string) []string {
+	var configured, defaults []string
+	switch arch {
+	case "386":
+		configured, defaults = build.GO386, []string{"sse2"}
+	case "amd64":
+		configured, defaults = build.GOAMD64, []string{"v1"}
+	case "arm":
+		// GoReleaser defaults to 6 or 7 depending on a producer-side experiment.
+		configured, defaults = build.GOARM, []string{"6", "7"}
+	case "arm64":
+		configured, defaults = build.GOARM64, []string{"v8.0"}
+	case "riscv64":
+		configured, defaults = build.GORISCV64, []string{"rva20u64"}
+	default:
+		defaults = []string{""}
+	}
+	if len(configured) > 0 {
+		return configured
+	}
+	return defaults
+}
+
+func (rule BuildIgnore) matchesLinux(arch, setting string) bool {
+	return (rule.GOOS == "" || rule.GOOS == "linux") && (rule.GOARCH == "" || rule.GOARCH == arch) &&
+		(rule.GO386 == "" || arch == "386" && rule.GO386 == setting) &&
+		(rule.GOAMD64 == "" || arch == "amd64" && rule.GOAMD64 == setting) &&
+		(rule.GOARM == "" || arch == "arm" && rule.GOARM == setting) &&
+		(rule.GOARM64 == "" || arch == "arm64" && rule.GOARM64 == setting) &&
+		(rule.GORISCV64 == "" || arch == "riscv64" && rule.GORISCV64 == setting) &&
+		rule.GOMIPS == "" && rule.GOPPC64 == ""
 }

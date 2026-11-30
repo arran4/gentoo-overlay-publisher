@@ -52,14 +52,31 @@ type ChecksumHint struct {
 }
 
 type BuildHint struct {
-	ID      string   `yaml:"id"`
-	Builder string   `yaml:"builder"`
-	Binary  string   `yaml:"binary"`
-	Skip    string   `yaml:"skip"`
-	GOOS    []string `yaml:"goos"`
-	GOARCH  []string `yaml:"goarch"`
-	GOARM   []string `yaml:"goarm"`
-	Targets []string `yaml:"targets"`
+	ID        string        `yaml:"id"`
+	Builder   string        `yaml:"builder"`
+	Binary    string        `yaml:"binary"`
+	Skip      string        `yaml:"skip"`
+	GOOS      []string      `yaml:"goos"`
+	GOARCH    []string      `yaml:"goarch"`
+	GO386     []string      `yaml:"go386"`
+	GOAMD64   []string      `yaml:"goamd64"`
+	GOARM     []string      `yaml:"goarm"`
+	GOARM64   []string      `yaml:"goarm64"`
+	GORISCV64 []string      `yaml:"goriscv64"`
+	Targets   []string      `yaml:"targets"`
+	Ignore    []BuildIgnore `yaml:"ignore"`
+}
+
+type BuildIgnore struct {
+	GOOS      string `yaml:"goos"`
+	GOARCH    string `yaml:"goarch"`
+	GO386     string `yaml:"go386"`
+	GOAMD64   string `yaml:"goamd64"`
+	GOARM     string `yaml:"goarm"`
+	GOARM64   string `yaml:"goarm64"`
+	GOMIPS    string `yaml:"gomips"`
+	GOPPC64   string `yaml:"goppc64"`
+	GORISCV64 string `yaml:"goriscv64"`
 }
 
 type ArchiveHint struct {
