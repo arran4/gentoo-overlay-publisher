@@ -59,7 +59,7 @@ printf '%s\n' 'Release event, matching GoReleaser dist, and explicit tag resolve
 
 docker create --name "$container" -v /var/db/repos/gentoo "$portage" /bin/true >/dev/null
 docker inspect --format '{{.Name}}' "$container" >/dev/null
-if ! docker run --rm --volumes-from "$container:ro" \
+if ! docker run --rm --volumes-from "${container}:ro" \
   --mount "type=bind,src=$work/overlay,dst=/var/db/repos/smoke,readonly" \
   "$stage3" /bin/bash -euc '
     mkdir -p /etc/portage/repos.conf /etc/portage/package.accept_keywords
