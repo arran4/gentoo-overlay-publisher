@@ -1,6 +1,8 @@
 package version
 
 import (
+	"math"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -75,6 +77,41 @@ func TestGentooVersionBaseComponentsAndChainedSuffixes(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, tt.want, left.Compare(right), "%s vs %s", tt.left, tt.right)
 	}
+}
+
+func TestGentooVersionDecimalComponentsBeyondMachineIntegers(t *testing.T) {
+	for _, tc := range []struct {
+		left, right string
+		ordering    int
+	}{
+		{"9999999999999999999999.0", "10000000000000000000000.0", -1},
+		{"1.9999999999999999999999", "1.10000000000000000000000", -1},
+		{"1.00000000000000000000001", "1.000000000000000000000010", 0},
+		{"1_rc9999999999999999999999", "1_rc10000000000000000000000", -1},
+		{"1_p0000000000000000000000", "1_p", 0},
+		{"1-r0000000000000000000001", "1-r1", 0},
+		{"1-r9223372036854775807", "1-r9223372036854775808", -1},
+	} {
+		t.Run(tc.left+" vs "+tc.right, func(t *testing.T) {
+			left, err := Parse(tc.left)
+			require.NoError(t, err)
+			right, err := Parse(tc.right)
+			require.NoError(t, err)
+			require.Equal(t, tc.ordering, left.Compare(right))
+			require.Equal(t, -tc.ordering, right.Compare(left))
+		})
+	}
+
+	release, err := Parse("01.2_rc1")
+	require.NoError(t, err)
+	previous, err := Parse("1.2_rc1-r" + strings.Repeat("9", 25))
+	require.NoError(t, err)
+	require.True(t, release.BaseEqual(previous))
+	require.Equal(t, math.MaxInt, previous.Revision())
+	next := release.WithNextRevision(previous)
+	require.Equal(t, "01.2_rc1-r1"+strings.Repeat("0", 25), next.String())
+	require.Equal(t, release.String(), next.WithoutRevision().String())
+	require.Positive(t, next.Compare(previous))
 }
 
 func TestGentooVersionBuckets(t *testing.T) {

@@ -10,6 +10,8 @@ The planner retains metadata it does not manage and preserves bytes when policy 
 
 The planner rejects a snapshot containing two ebuilds for the same package that compare equal under Gentoo version rules. With `conflict_resolution: Overwrite`, a candidate whose version compares equal to a differently named ebuild replaces that file using the candidate's spelling. Its old cache entry is removed, and its Manifest records follow the same verified ownership rules as other removed ebuilds.
 
+Version ordering and revision planning use the full decimal values of numeric components, suffixes and revisions. The `version.Version.Revision` accessor saturates at `math.MaxInt`. Use `WithNextRevision` to advance the full revision while keeping the candidate's base version spelling.
+
 The `meta_cache` policy and repository layout control writes of new cache content. When ebuild bytes change without a replacement cache, the planner removes the affected version's previous cache entry. Retention removes the cache entry that belongs to each removed ebuild. Cache entries for unchanged, retained versions are preserved.
 
 Retention and overwrite can prune a DIST record after superseding its last proven ebuild reference. The planner reads static archive aliases from publisher-generated and legacy GoReleaser ebuilds without evaluating the shell. An unrecognized candidate preserves prior DIST records. An eclass, dynamic source list or another unrecognized form in a retained ebuild can limit pruning. An unrecognized ebuild being removed leaves its unattributed DIST entries in place, while the planner can still prune records proven obsolete through other ebuilds. Library callers can supply complete verified snapshot references in `DistfileOwners` for individual distfiles.
