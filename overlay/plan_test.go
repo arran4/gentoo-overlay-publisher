@@ -157,6 +157,65 @@ func TestOverwriteReconcilesOnlyTheSelectedVersionCache(t *testing.T) {
 	}
 }
 
+func TestOverwriteReplacesEquivalentVersionSpellings(t *testing.T) {
+	for _, tc := range []struct{ existing, incoming string }{
+		{"1.01", "1.010"},
+		{"1.0_rc", "1.0_rc0"},
+		{"1.0-r0", "1.0"},
+	} {
+		t.Run(tc.existing, func(t *testing.T) {
+			policy := preferences()
+			policy.ConflictResolution = config.ConflictResolutionOverwrite
+			policy.MetaCache = true
+			const cache = "metadata/md5-cache/app-misc/foo-bin-"
+			oldName := "foo-bin-" + tc.existing + ".ebuild"
+			newName := "foo-bin-" + tc.incoming + ".ebuild"
+			old := releaseCandidate(t, "0.9")
+			oldManifest := &manifest.Manifest{}
+			oldManifest.ReplaceDist(old.Distfiles[0])
+			snapshot := Snapshot{Revision: "base", Complete: true, Files: map[string][]byte{
+				dir + "/" + oldName:         old.Ebuild,
+				dir + "/foo-bin-2.0.ebuild": []byte("EAPI=8\n"),
+				dir + "/Manifest":           oldManifest.Render(),
+				cache + tc.existing:         []byte("old cache"),
+				cache + "2.0":               []byte("newer version cache"),
+			}, DistfileOwners: map[string][]string{old.Distfiles[0].Name: {oldName}}}
+			candidate := releaseCandidate(t, tc.incoming)
+			candidate.Ebuild = []byte("EAPI=8\nDESCRIPTION=\"replacement\"\n")
+			candidate.MetaCache = []byte("replacement cache")
+			changes, err := Plan(policy, snapshot, candidate)
+			require.NoError(t, err)
+			require.Equal(t, tc.incoming, changes.Version)
+			result := applySnapshot(snapshot, changes)
+			_, oldEbuild := result.Files[dir+"/"+oldName]
+			_, oldCache := result.Files[cache+tc.existing]
+			require.False(t, oldEbuild, "the equivalent old ebuild should be replaced")
+			require.False(t, oldCache, "the equivalent old cache should be replaced")
+			require.Equal(t, candidate.Ebuild, result.Files[dir+"/"+newName])
+			require.Equal(t, candidate.MetaCache, result.Files[cache+tc.incoming])
+			require.Equal(t, []byte("newer version cache"), result.Files[cache+"2.0"])
+			require.Contains(t, string(result.Files[dir+"/Manifest"]), "DIST "+candidate.Distfiles[0].Name)
+			require.NotContains(t, string(result.Files[dir+"/Manifest"]), old.Distfiles[0].Name)
+			rerun, err := Plan(policy, result, candidate)
+			require.NoError(t, err)
+			require.Empty(t, rerun.Edits)
+		})
+	}
+}
+
+func TestPlanRejectsExistingEquivalentVersions(t *testing.T) {
+	policy := preferences()
+	snapshot := Snapshot{Revision: "base", Complete: true, Files: map[string][]byte{
+		dir + "/foo-bin-1.01.ebuild":  []byte("EAPI=8\n"),
+		dir + "/foo-bin-1.010.ebuild": []byte("EAPI=8\n"),
+	}}
+	changes, err := Plan(policy, snapshot, releaseCandidate(t, "2.0"))
+	require.ErrorContains(t, err, "equal Gentoo versions")
+	require.ErrorContains(t, err, "foo-bin-1.01.ebuild")
+	require.ErrorContains(t, err, "foo-bin-1.010.ebuild")
+	require.Empty(t, changes.Edits)
+}
+
 func TestRetentionRemovesCacheWhenGenerationIsDisabled(t *testing.T) {
 	for _, generate := range []bool{false, true} {
 		policy := preferences()
