@@ -123,11 +123,12 @@ test -f "$header_dir/header-bin-0.0.5.ebuild"
 test -f "$work/overlay/metadata/md5-cache/app-text/header-bin-0.0.5"
 test "$(awk '$1 == "DIST" {count++} END {print count+0}' "$header_dir/Manifest")" -eq 6
 
+sed 's/meta_cache: true/meta_cache: false/' "$work/header-retention.yaml" > "$work/header-without-cache.yaml"
 "$work/publisher" apply --release-repository arran4/header --tag v0.0.6 \
-  --config "$work/header-retention.yaml" "${target[@]}" > "$work/header-revision.json"
+  --config "$work/header-without-cache.yaml" "${target[@]}" > "$work/header-revision.json"
 jq -e '.status == "applied" and .gentoo_version == "0.0.6-r1"' "$work/header-revision.json" >/dev/null
 test -f "$header_dir/header-bin-0.0.6-r1.ebuild"
-test -f "$work/overlay/metadata/md5-cache/app-text/header-bin-0.0.6-r1"
+test ! -e "$work/overlay/metadata/md5-cache/app-text/header-bin-0.0.6-r1"
 test ! -e "$work/overlay/metadata/md5-cache/app-text/header-bin-0.0.5"
 test ! -e "$header_dir/header-bin-0.0.5.ebuild"
 test ! -e "$header_dir/header-bin-0.0.6.ebuild"
@@ -136,6 +137,12 @@ diff -u <(printf '%s\n' header_0.0.6_linux_{386,amd64,arm64}.tar.gz) \
 grep -F 'Retain this editing note.' "$header_dir/metadata.xml" >/dev/null
 grep -F '<doc>https://github.com/arran4/header</doc>' "$header_dir/metadata.xml" >/dev/null
 grep -F 'A terminal program for auditing public web metadata.' "$header_dir/metadata.xml" >/dev/null
+
+"$work/publisher" apply --release-repository arran4/header --tag v0.0.6 \
+  --config "$work/header-retention.yaml" "${target[@]}" > "$work/header-cache.json"
+jq -e '.status == "applied" and .gentoo_version == "0.0.6-r1"' "$work/header-cache.json" >/dev/null
+test -f "$work/overlay/metadata/md5-cache/app-text/header-bin-0.0.6-r1"
+printf '%s\n' 'Retention removed the old header cache with generation disabled. Re-enabling generation restored the current version cache.'
 
 "$work/publisher" apply --release-repository arran4/header --tag v0.0.6 \
   --config "$work/header-retention.yaml" "${target[@]}" > "$work/header-revision-rerun.json"
