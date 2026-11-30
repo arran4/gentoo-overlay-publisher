@@ -45,6 +45,7 @@ type Hints struct {
 
 type BuildHint struct {
 	ID      string   `yaml:"id"`
+	Builder string   `yaml:"builder"`
 	Binary  string   `yaml:"binary"`
 	GOOS    []string `yaml:"goos"`
 	GOARCH  []string `yaml:"goarch"`
