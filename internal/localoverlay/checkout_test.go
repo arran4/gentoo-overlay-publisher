@@ -61,3 +61,44 @@ func TestApplyRejectsSymbolicLinks(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, files)
 }
+
+func TestNeighboringCacheEntriesDoNotAffectLocalApply(t *testing.T) {
+	directory := t.TempDir()
+	checkout := Checkout{Directory: directory}
+	policy := config.Resolved{GentooOverlay: config.GentooOverlay{
+		Name: "example", Category: "app-misc",
+		ReconcilePolicy: config.ReconcilePolicy{ManifestHashes: []string{"SHA256"}},
+	}}
+	const cache = "metadata/md5-cache/app-misc/"
+	const own = cache + "example-bin-1.0_rc1-r2"
+	const neighbor = cache + "example-bin-tools-1.0"
+	const neighborLink = cache + "example-bin-utils-1.0"
+	require.NoError(t, os.MkdirAll(filepath.Join(directory, cache), 0o755))
+	write := func(name, contents string) {
+		t.Helper()
+		require.NoError(t, os.WriteFile(filepath.Join(directory, name), []byte(contents), 0o644))
+	}
+	write(own, "owned cache entry")
+	write(neighbor, "neighbor cache entry")
+
+	snapshot, err := checkout.Read(policy)
+	require.NoError(t, err)
+	require.Equal(t, map[string][]byte{own: []byte("owned cache entry")}, snapshot.Files)
+	record, err := manifest.NewManifestHasher([]string{"SHA256"}).HashReader("DIST", "example.tar.gz", 3, strings.NewReader("abc"))
+	require.NoError(t, err)
+	plan, err := overlay.Plan(policy, snapshot, overlay.Candidate{
+		Version: "1.0", Ebuild: []byte("EAPI=8\n"), Distfiles: []manifest.ManifestRecord{record},
+	})
+	require.NoError(t, err)
+
+	write(neighbor, "concurrent update to neighbor")
+	require.NoError(t, os.Symlink(filepath.Join(directory, neighbor), filepath.Join(directory, neighborLink)))
+	tampered := plan
+	tampered.Edits = append(append([]overlay.Edit{}, plan.Edits...), overlay.Edit{Path: neighbor, Delete: true})
+	require.ErrorContains(t, checkout.Apply(t.Context(), policy, tampered), "unrelated path")
+	require.NoDirExists(t, filepath.Join(directory, policy.PackageDir()))
+	require.NoError(t, checkout.Apply(t.Context(), policy, plan))
+	data, err := os.ReadFile(filepath.Join(directory, neighbor))
+	require.NoError(t, err)
+	require.Equal(t, "concurrent update to neighbor", string(data))
+}
