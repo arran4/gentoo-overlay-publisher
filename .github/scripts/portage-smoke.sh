@@ -40,6 +40,14 @@ bash "$(dirname "$0")/header-dist-fixture.sh" "$work/dist" "$commit"
 jq -e '.status == "planned" and .release.source == "GoReleaser metadata" and .release.tag == "v0.0.6"' "$work/dist-plan.json" >/dev/null
 diff -u <(jq -r .fingerprint "$work/event-plan.json") <(jq -r .fingerprint "$work/dist-plan.json")
 
+(
+  cd "$work"
+  GITHUB_EVENT_NAME= GITHUB_REPOSITORY=arran4/header "$work/publisher" plan --dist "$work/dist" "${target[@]}"
+) > "$work/absolute-dist-plan.json"
+jq -e '.status == "planned" and .release.source == "GoReleaser metadata"' "$work/absolute-dist-plan.json" >/dev/null
+diff -u <(jq -r .fingerprint "$work/dist-plan.json") <(jq -r .fingerprint "$work/absolute-dist-plan.json")
+printf '%s\n' 'An absolute dist selection verified the same release and relative artifact index.'
+
 mv "$work/dist/artifacts.json" "$work/full-artifacts.json"
 jq '.[0:1]' "$work/full-artifacts.json" > "$work/dist/artifacts.json"
 if (
