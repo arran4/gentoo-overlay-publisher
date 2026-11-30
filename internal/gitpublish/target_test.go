@@ -251,7 +251,7 @@ func TestPublishSkipsClosedReviewBeforePreparingAnotherProposal(t *testing.T) {
 		query := req.URL.Query()
 		require.Equal(t, "all", query.Get("state"))
 		require.Equal(t, "owner:"+branch, query.Get("head"))
-		require.Equal(t, "main", query.Get("base"))
+		require.False(t, query.Has("base"))
 		page := query.Get("page")
 		pages = append(pages, page)
 		if page == "1" {
@@ -276,6 +276,49 @@ func TestPublishSkipsClosedReviewBeforePreparingAnotherProposal(t *testing.T) {
 	require.Equal(t, pr.URL, url)
 	require.Equal(t, []string{"1", "2"}, pages)
 	require.NoDirExists(t, target.Checkout.Directory)
+}
+
+func TestPublishChecksRetargetedPullBeforeRecoveringReviewBranch(t *testing.T) {
+	policy := config.Resolved{GentooOverlay: config.GentooOverlay{Category: "app-misc", Name: "example"}}
+	plan := overlay.ChangeSet{Version: "1.0"}
+	identity := release.Identity{Repository: "owner/source", Tag: "v1.0"}
+	branch := ReviewBranch(policy, plan.Version)
+	for _, state := range []string{"open", "closed"} {
+		t.Run(state, func(t *testing.T) {
+			pr := pull{Number: 11, URL: "https://github.com/owner/overlay/pull/11", State: state,
+				Body: "<!-- Gentoo-Overlay-Publisher: app-misc/example-bin owner/source v1.0 -->"}
+			pr.Head.Ref, pr.Head.SHA, pr.Head.Repo.FullName = branch, strings.Repeat("a", 40), "owner/overlay"
+			pr.Base.Ref, pr.Base.Repo.FullName = "maintenance", "owner/overlay"
+			requests := 0
+			target := Target{
+				fork: "owner/overlay", baseRepo: "owner/overlay", baseRef: "main", headDefault: "main", token: "test-token",
+				Checkout: localoverlay.Checkout{Directory: filepath.Join(t.TempDir(), "unopened")},
+				apiTransport: reviewTransport(func(req *http.Request) (*http.Response, error) {
+					requests++
+					require.Equal(t, http.MethodGet, req.Method)
+					require.Equal(t, "/repos/owner/overlay/pulls", req.URL.Path)
+					query := req.URL.Query()
+					require.Equal(t, "owner:"+branch, query.Get("head"))
+					if query.Has("base") && query.Get("base") != pr.Base.Ref {
+						return apiResponse(t, []pull{}), nil
+					}
+					return apiResponse(t, []pull{pr}), nil
+				}),
+			}
+			url, status, err := target.Publish(t.Context(), policy, plan, identity)
+			if state == "open" {
+				require.ErrorContains(t, err, "a different base")
+				require.Empty(t, url)
+				require.Empty(t, status)
+			} else {
+				require.NoError(t, err)
+				require.Equal(t, pr.URL, url)
+				require.Equal(t, "skipped", status)
+			}
+			require.Equal(t, 1, requests)
+			require.NoDirExists(t, target.Checkout.Directory)
+		})
+	}
 }
 
 func TestPublishRefreshesReviewBeforeUpdatingTheBranch(t *testing.T) {
