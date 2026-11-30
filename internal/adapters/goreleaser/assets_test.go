@@ -12,7 +12,9 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -40,6 +42,11 @@ func elfHeader(machine elf.Machine) []byte {
 
 func archiveBytes(t *testing.T, name string, machine elf.Machine) []byte {
 	t.Helper()
+	return archiveWithMembers(t, name, machine, "README.md")
+}
+
+func archiveWithMembers(t *testing.T, name string, machine elf.Machine, readme string) []byte {
+	t.Helper()
 	var data bytes.Buffer
 	gz := gzip.NewWriter(&data)
 	tw := tar.NewWriter(gz)
@@ -50,7 +57,7 @@ func archiveBytes(t *testing.T, name string, machine elf.Machine) []byte {
 		body []byte
 	}{
 		{name, 0o755, executable},
-		{"README.md", 0o644, []byte("project documentation")},
+		{readme, 0o644, []byte("project documentation")},
 	} {
 		if err := tw.WriteHeader(&tar.Header{Name: item.name, Size: int64(len(item.body)), Mode: item.mode}); err != nil {
 			t.Fatal(err)
@@ -66,6 +73,58 @@ func archiveBytes(t *testing.T, name string, machine elf.Machine) []byte {
 		t.Fatal(err)
 	}
 	return data.Bytes()
+}
+
+func TestResolveArchivesHandlesGoReleaserWrappers(t *testing.T) {
+	for _, tc := range []struct {
+		name, project, configWrapper, wrapper, binary, document string
+		wantErr                                                 string
+	}{
+		{name: "file shares wrapper basename", project: "project", configWrapper: "project", wrapper: "project", binary: "project", document: "README.md"},
+		{name: "file shares wrapper ancestor", project: "project", configWrapper: "project/out", wrapper: "project/out", binary: "project", document: "README.md"},
+		{name: "boolean true uses archive stem", project: "project", configWrapper: "true", wrapper: "project_1.2.3_linux_amd64", binary: "project", document: "README.md"},
+		{name: "boolean false disables wrapping", project: "project", configWrapper: "false", binary: "project", document: "README.md"},
+		{name: "rendered true stays literal", project: "true", configWrapper: "{{ .ProjectName }}", wrapper: "true", binary: "project", document: "README.md"},
+		{name: "rendered false stays literal", project: "false", configWrapper: "{{ .ProjectName }}", wrapper: "false", binary: "project", document: "README.md"},
+		{name: "child below a real file", project: "project", configWrapper: "out", wrapper: "out", binary: "project", document: "project/README.md", wantErr: "child below a regular file"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			data := archiveWithMembers(t, path.Join(tc.wrapper, tc.binary), elf.EM_X86_64, path.Join(tc.wrapper, tc.document))
+			asset := assetFromBytes(tc.project+"_1.2.3_linux_amd64.tar.gz", data)
+			selected := SelectedRelease{Identity: release.Identity{Repository: repo, Tag: tag, Version: stableVersion}, Assets: []Asset{asset}}
+			index := indexedArchive{Name: asset.Name, Path: "dist/" + asset.Name, GOOS: "linux", GOARCH: "amd64", Type: "Archive"}
+			index.Extra.ID, index.Extra.Wrapped = "default", tc.wrapper
+			index.Extra.Bins, index.Extra.Files = []string{tc.binary}, []string{tc.document}
+			indexData, err := json.Marshal([]indexedArchive{index})
+			if err != nil {
+				t.Fatal(err)
+			}
+			options := ArchiveOptions{
+				Config: Hints{ProjectName: tc.project, Archives: []ArchiveHint{{ID: "default", WrapInDirectory: tc.configWrapper}}},
+				Dist:   fstest.MapFS{asset.Name: {Data: data}}, ArtifactIndex: indexData,
+			}
+			for _, source := range []string{"published", "dist"} {
+				t.Run(source, func(t *testing.T) {
+					selected := selected
+					selected.UseDist = source == "dist"
+					got, err := ResolveArchives(t.Context(), assetsStub{asset.Name: data}, selected, options)
+					if tc.wantErr != "" {
+						if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+							t.Fatalf("got %v, want %s", err, tc.wantErr)
+						}
+						return
+					}
+					if err != nil || len(got.Archives) != 1 {
+						t.Fatalf("archives = %+v, error = %v", got.Archives, err)
+					}
+					archive := got.Archives[0]
+					if archive.WrappedIn != tc.wrapper || !slices.Equal(archive.Binaries, []string{tc.binary}) || !slices.Contains(archive.Members, tc.document) {
+						t.Fatalf("unexpected normalized archive: %+v", archive)
+					}
+				})
+			}
+		})
+	}
 }
 
 func assetFromBytes(name string, data []byte) Asset {
