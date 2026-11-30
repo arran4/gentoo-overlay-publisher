@@ -55,6 +55,7 @@ func TestOverlayRetentionInfersStaticDistfileReferences(t *testing.T) {
 	snapshot := Snapshot{Revision: "base", Complete: true, Files: map[string][]byte{
 		"metadata/layout.conf": []byte("thin-manifests = true\n"),
 		dir + "/Manifest":      prior.Render(),
+		dir + "/.draft.ebuild": []byte("hidden notes outside Portage's package versions"),
 		oldName:                older,
 		retainedName:           retained,
 	}}
@@ -64,6 +65,7 @@ func TestOverlayRetentionInfersStaticDistfileReferences(t *testing.T) {
 	output := applySnapshot(snapshot, plan)
 	require.NotContains(t, output.Files, oldName)
 	require.Contains(t, output.Files, retainedName)
+	require.Equal(t, snapshot.Files[dir+"/.draft.ebuild"], output.Files[dir+"/.draft.ebuild"])
 	digests := string(output.Files[dir+"/Manifest"])
 	require.NotContains(t, digests, "DIST foo-1.0.tar.gz ")
 	for _, distfile := range []string{"foo-2.0.tar.gz", "foo-3.0.tar.gz", "foo-0.1.tar.gz"} {
