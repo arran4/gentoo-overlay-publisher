@@ -106,8 +106,23 @@ func TestReviewUpdatesRequireOwnedHistoryAndCurrentBase(t *testing.T) {
 	run(repo, "rm", "--force", "--", neighbor)
 
 	// A review marker alone cannot authorize files outside the package.
-	write("app-text/unrelated/unrelated-1.ebuild", "unrelated content")
+	const unrelated = "app-text/unrelated/unrelated-1.ebuild"
+	write(unrelated, "unrelated content")
+	outside := commit(second, marker)
+	require.ErrorContains(t, target.verifyReviewHistory(ctx, policy, outside, marker), "outside the package")
+	run(repo, "rm", "--force", "--", unrelated)
+	reverted := commit(outside, marker)
+	require.ErrorContains(t, target.verifyReviewHistory(ctx, policy, reverted, marker), "outside the package")
+
+	const space = " app-misc/example-bin/example-bin-1.0.ebuild"
+	write(space, "another path with a leading space")
 	require.ErrorContains(t, target.verifyReviewHistory(ctx, policy, commit(second, marker), marker), "outside the package")
+	run(repo, "rm", "--force", "--", space)
+
+	tree := run(repo, "write-tree")
+	merge := run(repo, "-c", "user.name=Tester", "-c", "user.email=tester@example.com",
+		"commit-tree", tree, "-p", second, "-p", first, "-m", marker)
+	require.ErrorContains(t, target.verifyReviewHistory(ctx, policy, merge, marker), "linear publication history")
 
 	// A published review still based on an older main must be reconciled by a maintainer.
 	target.Checkout.Base = commit(base, "independent advance on main")
@@ -266,7 +281,7 @@ func TestPublishSkipsClosedReviewBeforePreparingAnotherProposal(t *testing.T) {
 func TestPublishRefreshesReviewBeforeUpdatingTheBranch(t *testing.T) {
 	for _, tc := range []struct {
 		name, change, status, wantErr string
-		identical, pushed             bool
+		identical, pushed, orphan     bool
 	}{
 		{name: "pull request closed during planning", change: "closed", status: "skipped"},
 		{name: "pull request retargeted during planning", change: "retargeted", wantErr: "ownership or refs changed"},
@@ -276,6 +291,8 @@ func TestPublishRefreshesReviewBeforeUpdatingTheBranch(t *testing.T) {
 		{name: "verified update with delayed PR head", status: "published", pushed: true},
 		{name: "pull request closed after push", change: "closed after push", wantErr: "its pull request closed during publication", pushed: true},
 		{name: "review branch rewound after push", change: "rewound after push", wantErr: "expected commit could not be reverified", pushed: true},
+		{name: "recover a verified branch after a failed PR creation", status: "published", identical: true, orphan: true},
+		{name: "branch recovery rejects reverted outside-package history", change: "reverted outside package", wantErr: "outside the package", identical: true, orphan: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
@@ -332,7 +349,17 @@ exec "$PUBLISHER_TEST_REAL_GIT" -c protocol.file.allow=always -c "url.file://$PU
 			branch := ReviewBranch(policy, plan.Version)
 			ref := "refs/heads/" + branch
 			const marker = "Gentoo-Overlay-Publisher: app-misc/example-bin owner/source v1.0"
-			priorHead, err := (Target{Checkout: baseTree}).commitReview(ctx, policy, base, tree, plan.Version, marker)
+			prep := Target{Checkout: baseTree}
+			parent := base
+			if tc.change == "reverted outside package" {
+				const outside = "profiles/other"
+				require.NoError(t, os.MkdirAll(filepath.Join(repo, "profiles"), 0o755))
+				require.NoError(t, os.WriteFile(filepath.Join(repo, outside), []byte("outside change"), 0o644))
+				run(repo, "add", "--", outside)
+				parent, err = prep.commitReview(ctx, policy, base, run(repo, "write-tree"), plan.Version, marker)
+				require.NoError(t, err)
+			}
+			priorHead, err := prep.commitReview(ctx, policy, parent, tree, plan.Version, marker)
 			require.NoError(t, err)
 			run(repo, "update-ref", ref, priorHead)
 			run(remote, "clone", "--quiet", "--bare", "file://"+repo, ".")
@@ -342,13 +369,21 @@ exec "$PUBLISHER_TEST_REAL_GIT" -c protocol.file.allow=always -c "url.file://$PU
 			pr.Head.Ref, pr.Head.SHA, pr.Head.Repo.FullName = branch, priorHead, "owner/overlay"
 			pr.Base.Ref, pr.Base.Repo.FullName = "main", "owner/overlay"
 			refreshes := 0
+			created := false
 			target := Target{
 				Checkout: localoverlay.Checkout{Directory: checkout, Base: base},
 				fork:     "owner/overlay", baseRepo: "owner/overlay", baseRef: "main", headDefault: "main", token: "test-token",
 				apiTransport: reviewTransport(func(req *http.Request) (*http.Response, error) {
+					if req.Method == http.MethodPost && req.URL.Path == "/repos/owner/overlay/pulls" && tc.orphan {
+						created = true
+						return apiResponse(t, pr), nil
+					}
 					require.Equal(t, http.MethodGet, req.Method)
 					switch req.URL.Path {
 					case "/repos/owner/overlay/pulls":
+						if tc.orphan {
+							return apiResponse(t, []pull{}), nil
+						}
 						return apiResponse(t, []pull{pr}), nil
 					case "/repos/owner/overlay/pulls/11":
 						refreshes++
@@ -397,7 +432,12 @@ exec "$PUBLISHER_TEST_REAL_GIT" -c protocol.file.allow=always -c "url.file://$PU
 					require.Equal(t, priorHead, run(remote, "rev-parse", currentHead+"^"))
 				}
 			} else {
-				require.Equal(t, 1, refreshes)
+				if tc.orphan {
+					require.Equal(t, 0, refreshes)
+					require.Equal(t, tc.wantErr == "", created)
+				} else {
+					require.Equal(t, 1, refreshes)
+				}
 				require.Equal(t, priorHead, currentHead)
 			}
 			require.Equal(t, base, run(remote, "rev-parse", "refs/heads/main"))
