@@ -113,7 +113,7 @@ func requireManifestHashes(hashes, required []string, field string) error {
 	return nil
 }
 
-func reconcileManifest(files map[string][]byte, directory string, layout layoutPolicy, incoming []manifest.ManifestRecord, deleted []string, owners map[string][]string, newEbuild string) error {
+func reconcileManifest(files map[string][]byte, directory string, layout layoutPolicy, incoming []manifest.ManifestRecord, deleted []string, obsolete map[string]bool) error {
 	manifestPath := path.Join(directory, "Manifest")
 	previous, err := manifest.ParseManifest(files[manifestPath])
 	if err != nil {
@@ -165,17 +165,7 @@ func reconcileManifest(files map[string][]byte, directory string, layout layoutP
 		next.ReplaceDist(record)
 	}
 	for name := range old {
-		if seen[name] || len(owners[name]) == 0 {
-			continue
-		}
-		prune := true
-		for _, ebuild := range owners[name] {
-			if ebuild == newEbuild || !slices.Contains(deleted, ebuild) {
-				prune = false
-				break
-			}
-		}
-		if prune {
+		if !seen[name] && obsolete[name] {
 			next.RemoveDist(name)
 		}
 	}
