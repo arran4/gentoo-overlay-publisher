@@ -23,7 +23,7 @@ git -C "$work/overlay" fetch --quiet --no-tags --depth=1 "$overlay_url" "$overla
 git -C "$work/overlay" checkout --quiet --detach "$overlay_commit"
 target=(--overlay-dir "$work/overlay" --package app-text/header-bin --license MIT --format=json)
 
-event="$(realpath "$(dirname "$0")/../fixtures/header-release-published.json")"
+event_fixture="$(dirname "$0")/header-release-event-fixture.sh"
 cat > "$work/action-event.yaml" <<'YAML'
 version: 1
 gentoo_overlays:
@@ -34,18 +34,14 @@ YAML
 GITHUB_OUTPUT="$work/action-event.outputs" PUBLISHER_EXECUTABLE="$work/publisher" \
   PUBLISHER_OVERLAY=arran4/gentoo-overlay-publisher-smoke-overlay PUBLISHER_PACKAGE=app-text/header-bin \
   PUBLISHER_LICENSE=MIT PUBLISHER_CONFIG="$work/action-event.yaml" \
-  bash "$(dirname "$0")/header-release-event-fixture.sh"
+  bash "$event_fixture"
 for expected in 'status=skipped' 'changed=false' 'resolved-tag=v0.0.6' 'resolved-version=0.0.6' \
     'tag-source=release event' 'pull-request-url=' 'branch='; do
   grep -Fx "$expected" "$work/action-event.outputs" >/dev/null
 done
 printf '%s\n' 'The Action publishing script selected header from a release event without a tag or dist directory.'
 
-(
-  cd "$work"
-  GITHUB_EVENT_NAME=release GITHUB_EVENT_PATH="$event" GITHUB_REPOSITORY=arran4/header \
-    "$work/publisher" plan "${target[@]}"
-) > "$work/event-plan.json"
+bash "$event_fixture" "$work/publisher" plan "${target[@]}" > "$work/event-plan.json"
 jq -e '.status == "planned" and .release.source == "release event" and .release.tag == "v0.0.6"' "$work/event-plan.json" >/dev/null
 commit="$(jq -r '.release.commit' "$work/event-plan.json")"
 
@@ -78,6 +74,12 @@ expect_rejection() {
     return 1
   fi
 }
+
+HEADER_RELEASE_EVENT_SHA=0000000000000000000000000000000000000000 expect_rejection \
+  'release event commit does not match the current published tag' \
+  bash "$event_fixture" "$work/publisher" apply "${target[@]}"
+test -z "$(git -C "$work/overlay" status --porcelain)"
+printf '%s\n' 'Rejected a stale release-event commit without writing overlay changes.'
 
 mv "$work/dist/artifacts.json" "$work/full-artifacts.json"
 jq '.[0:1]' "$work/full-artifacts.json" > "$work/dist/artifacts.json"

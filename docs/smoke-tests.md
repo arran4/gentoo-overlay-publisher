@@ -10,7 +10,7 @@ The first go-playerctl merge enables `bash-completion` and `mpris-interface`. It
 
 After the amd64 checks, Portage uses Gentoo's arm64 profile and an empty distfile cache to stage header v0.0.6-r1. The test verifies that only the arm64 archive was fetched and that the staged executable is AArch64. This stage uses the amd64 container and ends at the Portage install image.
 
-The CLI smoke checks rejected local applies with an incomplete dist index, corrupted archive bytes, the `Fail` version conflict policy, a conflicting `DIST` digest, and an overlay input that changes while the patch is prepared. It compares the resulting overlay with the expected tree, including the concurrent edit in the stale snapshot case.
+The CLI smoke checks rejected local applies with a release-event commit that differs from the published tag, an incomplete dist index, corrupted archive bytes, the `Fail` version conflict policy, a conflicting `DIST` digest, and an overlay input that changes while the patch is prepared. It compares the resulting overlay with the expected tree, including the concurrent edit in the stale snapshot case.
 
 The ordinary verification workflow has read-only permissions. It runs the Go suite, calls the composite Action with matching GoReleaser artifacts, and then calls it with an explicit historical tag while the newer dist files are still present. It checks release provenance, the stale-dist warning and skipped publication under `skip_upload`. The public Gentoo smoke also runs the Action’s publishing script with a fixture for a `release.published` event, without a tag input or dist directory.
 
