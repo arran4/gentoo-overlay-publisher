@@ -16,22 +16,74 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
-      - uses: actions/checkout@v6
+      - name: Check out the published producer ref
+        uses: actions/checkout@v6
         with:
+          repository: arran4/header
+          ref: refs/tags/v0.0.6
+          persist-credentials: false
+      - name: Check out the publisher under test
+        uses: actions/checkout@v6
+        with:
+          path: .overlay-publisher
           persist-credentials: false
       - uses: actions/setup-go@v6
         with:
-          go-version-file: go.mod
+          go-version-file: .overlay-publisher/go.mod
       - name: Go tests and vet
+        working-directory: .overlay-publisher
         run: |
           go test -race ./...
           go vet ./...
       - name: Render user documentation and check links
+        working-directory: .overlay-publisher
         run: |
           python3 -m venv "$RUNNER_TEMP/pages-venv"
           "$RUNNER_TEMP/pages-venv/bin/python" -m pip install -r .github/scripts/pages-requirements.txt
           "$RUNNER_TEMP/pages-venv/bin/python" .github/scripts/build-pages.py docs "$RUNNER_TEMP/pages-site"
+      - name: Prepare published GoReleaser artifacts for the Action
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash .overlay-publisher/.github/scripts/header-dist-fixture.sh dist "$(git rev-parse HEAD)"
+          cat > "$RUNNER_TEMP/action-smoke.yaml" <<'YAML'
+          version: 1
+          gentoo_overlays:
+            - name: header
+              category: app-text
+              skip_upload: true
+          YAML
+      - name: Run the composite Action with read-only permissions
+        id: action_smoke
+        uses: ./.overlay-publisher
+        with:
+          source-repository: arran4/header
+          overlay-repository: arran4/gentoo-overlay-publisher-smoke-overlay
+          package: app-text/header-bin
+          license: MIT
+          config: ${{ runner.temp }}/action-smoke.yaml
+          token: ${{ github.token }}
+      - name: Verify Action release discovery and skipped publication
+        shell: bash
+        env:
+          STATUS: ${{ steps.action_smoke.outputs.status }}
+          CHANGED: ${{ steps.action_smoke.outputs.changed }}
+          PR_URL: ${{ steps.action_smoke.outputs.pull-request-url }}
+          BRANCH: ${{ steps.action_smoke.outputs.branch }}
+          PACKAGE: ${{ steps.action_smoke.outputs.package }}
+          TAG: ${{ steps.action_smoke.outputs.resolved-tag }}
+          VERSION: ${{ steps.action_smoke.outputs.resolved-version }}
+          TAG_SOURCE: ${{ steps.action_smoke.outputs.tag-source }}
+          WARNINGS: ${{ steps.action_smoke.outputs.warnings }}
+        run: |
+          set -euo pipefail
+          [[ "$STATUS" == skipped && "$CHANGED" == false && -z "$PR_URL" && -z "$BRANCH" ]]
+          [[ "$PACKAGE" == app-text/header-bin && "$TAG" == v0.0.6 && "$VERSION" == 0.0.6 ]]
+          [[ "$TAG_SOURCE" == 'GoReleaser metadata' ]]
+          jq -e 'index("skip_upload policy permits planning without publication") != null' <<< "$WARNINGS" >/dev/null
+          printf '%s\n' 'The composite Action selected the release from GoReleaser metadata and skipped publication.'
       - name: Verify public release, overlay changes and Portage install
+        working-directory: .overlay-publisher
         env:
           GENTOO_SOURCE_TOKEN: ${{ github.token }}
         run: bash .github/scripts/portage-smoke.sh
