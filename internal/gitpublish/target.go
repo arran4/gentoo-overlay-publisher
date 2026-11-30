@@ -4,6 +4,7 @@ package gitpublish
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -166,7 +167,7 @@ func (s sourceFS) ReadDir(name string) ([]fs.DirEntry, error) {
 }
 
 func git(ctx context.Context, dir, token string, args ...string) (string, error) {
-	prefix := []string{"-c", "core.hooksPath=/dev/null", "-c", "init.templateDir=", "-c", "protocol.allow=never", "-c", "protocol.https.allow=always"}
+	prefix := []string{"-c", "core.hooksPath=/dev/null", "-c", "init.templateDir=", "-c", "protocol.allow=never", "-c", "protocol.https.allow=always", "-c", "http.followRedirects=false"}
 	cmd := exec.CommandContext(ctx, "git", append(prefix, args...)...)
 	cmd.Dir = dir
 	cmd.Env = slices.DeleteFunc(os.Environ(), func(env string) bool {
@@ -175,8 +176,9 @@ func git(ctx context.Context, dir, token string, args ...string) (string, error)
 	})
 	cmd.Env = append(cmd.Env, "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_TERMINAL_PROMPT=0")
 	if token != "" {
+		encoded := base64.StdEncoding.EncodeToString([]byte("x-access-token:" + token))
 		cmd.Env = append(cmd.Env, "GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=http.https://github.com/.extraHeader",
-			"GIT_CONFIG_VALUE_0=Authorization: Bearer "+token)
+			"GIT_CONFIG_VALUE_0=Authorization: Basic "+encoded)
 	}
 	out, err := cmd.Output()
 	return strings.TrimSpace(string(out)), err
