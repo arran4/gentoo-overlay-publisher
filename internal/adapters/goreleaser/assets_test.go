@@ -214,6 +214,110 @@ func archiveFixture(t *testing.T) (SelectedRelease, Asset, []byte) {
 	return selected, asset, data
 }
 
+func TestResolveArchivesUsesLegacyArchiveKeysAndGoTargets(t *testing.T) {
+	data := archiveWithMembers(t, "primary", elf.EM_X86_64, "README.md", "companion")
+	asset := assetFromBytes("project_1.2.3_linux_amd64.tar.gz", data)
+	selected := SelectedRelease{Identity: release.Identity{Repository: repo, Tag: tag, Version: stableVersion}, Assets: []Asset{asset}}
+	configFile := SourceFile{Commit: commit, Data: []byte(`
+project_name: project
+builds:
+  - binary: primary
+    targets: [linux_amd64_v1]
+    goos: [windows]
+    goarch: [arm64]
+  - id: companion
+    binary: companion
+    targets: [go_first_class]
+  - id: windows
+    binary: windows
+    targets: [windows_amd64]
+  - id: arm64
+    builder: go
+    binary: arm64
+    targets: [linux_arm64_v8.0]
+  - id: unrelated
+    binary: unrelated
+archives:
+  - ids: [project, windows, arm64]
+    builds: [companion]
+    formats: [zip]
+    format: tar.gz
+`)}
+	config, err := ReadConfig(t.Context(), &sourceStub{files: map[string]SourceFile{".goreleaser.yaml": configFile}}, commit, "auto")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := ResolveArchives(t.Context(), assetsStub{asset.Name: data}, selected, ArchiveOptions{Config: config.Hints})
+	if err != nil || len(got.Archives) != 1 {
+		t.Fatalf("archives = %+v, error = %v", got.Archives, err)
+	}
+	if got := got.Archives[0].Binaries; !slices.Equal(got, []string{"companion", "primary"}) {
+		t.Fatalf("unexpected binary selection %q", got)
+	}
+}
+
+func TestBuildHintTargetsLinux(t *testing.T) {
+	for _, tc := range []struct {
+		build BuildHint
+		arch  string
+		want  bool
+	}{
+		{BuildHint{}, "386", true},
+		{BuildHint{}, "arm", false},
+		{BuildHint{GOOS: []string{"darwin"}}, "arm64", false},
+		{BuildHint{GOARCH: []string{"loong64"}}, "loong64", true},
+		{BuildHint{Targets: []string{"go_118_first_class"}}, "arm", true},
+		{BuildHint{Targets: []string{"go_first_class"}}, "riscv64", false},
+		{BuildHint{Builder: "rust", Targets: []string{"x86_64-unknown-linux-gnu"}}, "amd64", true},
+	} {
+		if got := tc.build.targetsLinux(tc.arch); got != tc.want {
+			t.Errorf("build %+v targets Linux %s = %t, want %t", tc.build, tc.arch, got, tc.want)
+		}
+	}
+}
+
+func TestSupportsArchiveFormatUsesFirstMatchingLinuxOverride(t *testing.T) {
+	spec := ArchiveHint{Formats: []string{"zip"}, Format: "tar.gz", FormatOverrides: []FormatHint{
+		{Formats: []string{"none"}},
+		{GOOS: "windows", Formats: []string{"none"}},
+		{GOOS: "linux"},
+		{GOOS: "lin", Formats: []string{"tar.xz"}, Format: "tgz"},
+		{GOOS: "linux", Formats: []string{"zip"}},
+	}}
+	for _, tc := range []struct {
+		name string
+		want bool
+	}{{"tar.xz", true}, {"tgz", true}, {"tar.gz", false}, {"zip", false}} {
+		if got := supportsArchiveFormat(spec, tc.name); got != tc.want {
+			t.Errorf("format %q supported = %t, want %t", tc.name, got, tc.want)
+		}
+	}
+	if got := supportsArchiveFormat(ArchiveHint{Formats: []string{"tar.gz"}, FormatOverrides: []FormatHint{
+		{GOOS: "linux", Formats: []string{"none"}},
+		{GOOS: "linux", Formats: []string{"tar.gz"}},
+	}}, "tar.gz"); got {
+		t.Error("a first matching none override must exclude Linux archives")
+	}
+}
+
+func TestResolveArchivesRejectsIndexedFormatExcludedByTaggedPolicy(t *testing.T) {
+	selected, asset, data := archiveFixture(t)
+	selected.UseDist = true
+	index := indexedArchive{Name: asset.Name, Path: "dist/" + asset.Name, GOOS: "linux", GOARCH: "amd64", Type: "Archive"}
+	indexData, err := json.Marshal([]indexedArchive{index})
+	if err != nil {
+		t.Fatal(err)
+	}
+	options := ArchiveOptions{
+		Config: Hints{Archives: []ArchiveHint{{FormatOverrides: []FormatHint{{GOOS: "linux", Format: "zip"}}}}},
+		Dist:   fstest.MapFS{asset.Name: {Data: data}}, ArtifactIndex: indexData,
+	}
+	if _, err := ResolveArchives(t.Context(), assetsStub{asset.Name: data}, selected, options); err == nil ||
+		!strings.Contains(err.Error(), "format conflicts with the tagged GoReleaser configuration") {
+		t.Fatalf("unexpected tagged format conflict error %v", err)
+	}
+}
+
 func TestResolveArchivesMatchesArtifactIndexAndChecksums(t *testing.T) {
 	selected, asset, data := archiveFixture(t)
 	source := assetsStub{asset.Name: data}

@@ -143,13 +143,13 @@ func fromIndex(identity release.Identity, options ArchiveOptions, assets map[str
 	if err := json.Unmarshal(options.ArtifactIndex, &index); err != nil {
 		return nil, errors.New("invalid GoReleaser artifact index")
 	}
-	stripDirectories := make(map[string]*bool, len(options.Config.Archives))
+	specs := make(map[string]*ArchiveHint, len(options.Config.Archives))
 	for _, spec := range options.Config.Archives {
 		id := spec.ID
 		if id == "" {
 			id = "default"
 		}
-		stripDirectories[id] = &spec.StripBinaryDirectory
+		specs[id] = &spec
 	}
 	var result []archiveInput
 	byName := make(map[string]archiveInput)
@@ -172,8 +172,13 @@ func fromIndex(identity release.Identity, options ArchiveOptions, assets map[str
 			return nil, errors.New("dist artifact index lists a selected archive more than once")
 		}
 		input := archiveInput{asset: asset, id: item.Extra.ID, arch: item.GOARCH,
-			format: format, wrapped: item.Extra.Wrapped, bins: item.Extra.Bins,
-			stripBinaryDirectory: stripDirectories[item.Extra.ID], indexed: &item}
+			format: format, wrapped: item.Extra.Wrapped, bins: item.Extra.Bins, indexed: &item}
+		if spec := specs[item.Extra.ID]; spec != nil {
+			if !supportsArchiveFormat(*spec, format) {
+				return nil, errors.New("dist archive format conflicts with the tagged GoReleaser configuration")
+			}
+			input.stripBinaryDirectory = &spec.StripBinaryDirectory
+		}
 		result = append(result, input)
 		byName[item.Name] = input
 	}
@@ -264,23 +269,17 @@ func fromPublished(identity release.Identity, options ArchiveOptions, assets map
 }
 
 func supportsArchiveFormat(spec ArchiveHint, actual string) bool {
-	formats := []string(spec.Formats)
-	if len(formats) == 0 {
-		formats = []string{spec.Format}
-	}
 	for _, override := range spec.FormatOverrides {
-		if override.GOOS != "linux" {
+		if override.GOOS == "" || !strings.HasPrefix("linux", override.GOOS) ||
+			len(override.Formats) == 0 && override.Format == "" {
 			continue
 		}
-		formats = override.Formats
-		if len(formats) == 0 {
-			formats = []string{override.Format}
-		}
+		return override.Format == actual || slices.Contains(override.Formats, actual)
 	}
-	if len(formats) == 1 && formats[0] == "" {
+	if len(spec.Formats) == 0 && spec.Format == "" {
 		return actual == "tar.gz" || actual == "tgz"
 	}
-	return slices.Contains(formats, actual)
+	return spec.Format == actual || slices.Contains(spec.Formats, actual)
 }
 
 func includeID(options ArchiveOptions, id string) bool {
@@ -347,19 +346,18 @@ func matchArchive(stem, tmpl, project, version, tag, arch string) (bool, error) 
 }
 
 func binaryHints(builds []BuildHint, archive ArchiveHint, project string, identity release.Identity, arch string) ([]string, bool, error) {
-	ids := archive.IDs
-	if len(ids) == 0 {
-		ids = archive.Builds
-	}
 	if len(builds) == 0 {
 		return nil, true, nil
 	}
 	var bins []string
 	covered := false
+	restrictIDs := len(archive.IDs) > 0 || len(archive.Builds) > 0
 	for _, build := range builds {
-		if len(ids) > 0 && !slices.Contains(ids, build.ID) ||
-			len(build.GOOS) > 0 && !slices.Contains(build.GOOS, "linux") ||
-			len(build.GOARCH) > 0 && !slices.Contains(build.GOARCH, arch) {
+		id := build.ID
+		if id == "" {
+			id = project
+		}
+		if restrictIDs && !slices.Contains(archive.IDs, id) && !slices.Contains(archive.Builds, id) || !build.targetsLinux(arch) {
 			continue
 		}
 		covered = true
@@ -377,4 +375,26 @@ func binaryHints(builds []BuildHint, archive ArchiveHint, project string, identi
 	}
 	slices.Sort(bins)
 	return slices.Compact(bins), covered, nil
+}
+
+func (build BuildHint) targetsLinux(arch string) bool {
+	goBuilder := build.Builder == "" || build.Builder == "go"
+	defaultGoArch := arch == "386" || arch == "amd64" || arch == "arm64"
+	if goBuilder && len(build.Targets) > 0 {
+		return slices.ContainsFunc(build.Targets, func(target string) bool {
+			if target == "go_first_class" || target == "go_118_first_class" {
+				return defaultGoArch || arch == "arm"
+			}
+			os, rest, _ := strings.Cut(target, "_")
+			targetArch, _, _ := strings.Cut(rest, "_")
+			return os == "linux" && targetArch == arch
+		})
+	}
+	if len(build.GOOS) > 0 && !slices.Contains(build.GOOS, "linux") {
+		return false
+	}
+	if len(build.GOARCH) > 0 {
+		return slices.Contains(build.GOARCH, arch)
+	}
+	return !goBuilder || defaultGoArch
 }
