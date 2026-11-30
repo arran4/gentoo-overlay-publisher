@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"net/url"
 	"regexp"
 	"strings"
@@ -194,7 +195,11 @@ func ResolveIdentity(ctx context.Context, provider PublishedReleases, hints Iden
 		published, err = provider.ByTag(ctx, hints.Repository, tag)
 	}
 	if err != nil {
-		return SelectedRelease{}, errors.New("could not verify a published release for the selected tag and repository")
+		const failure = "could not verify a published release for the selected tag and repository"
+		if errors.Is(err, fs.ErrNotExist) {
+			return SelectedRelease{}, errors.New(failure + ". Verify that the release is published and check the source repository, tag and source token access")
+		}
+		return SelectedRelease{}, sourceReadFailure(failure, err)
 	}
 	if !published.Published || published.Draft || !validTag(tag) || tag != published.Tag ||
 		!strings.EqualFold(hints.Repository, published.Repository) || !commitID.MatchString(published.Commit) ||
