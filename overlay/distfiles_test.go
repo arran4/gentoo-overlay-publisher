@@ -118,3 +118,86 @@ func TestOverlayRetentionKeepsDistfilesWithIncompleteStaticEvidence(t *testing.T
 		})
 	}
 }
+
+func TestOverlayOverwriteRechecksPreviousDistfileOwners(t *testing.T) {
+	policy := preferences()
+	policy.ConflictResolution = config.ConflictResolutionOverwrite
+	previous := releaseCandidate(t, "0.9")
+	current := releaseCandidate(t, "1.0")
+	manifestFile := &manifest.Manifest{}
+	manifestFile.ReplaceDist(previous.Distfiles[0])
+	const oldSrc = `amd64? ( https://example.org/old -> foo-0.9.tar.gz )`
+	const newSrc = `amd64? ( https://example.org/new -> foo-1.0.tar.gz )`
+	for _, tc := range []struct {
+		name, sources string
+		retained      []byte
+		verifiedOwner bool
+		prune         bool
+	}{
+		{name: "overwrite drops the old source", sources: newSrc, prune: true},
+		{name: "new ebuild still references the old source", sources: newSrc + "\n  " + oldSrc},
+		{name: "retained ebuild still references the old source", sources: newSrc, retained: generatedEbuild("GoReleaser", oldSrc, "")},
+		{name: "retained ebuild has unknown sources", sources: newSrc, retained: []byte("EAPI=8\ninherit example\n")},
+		{name: "new ebuild has unknown sources", sources: `amd64? ( https://example.org/new -> ${P}.tar.gz )`},
+		{name: "old ownership does not prove the new ebuild sources", sources: `amd64? ( https://example.org/new -> ${P}.tar.gz )`, verifiedOwner: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			snapshot := Snapshot{Revision: "base", Complete: true, Files: map[string][]byte{
+				"metadata/layout.conf":      []byte("thin-manifests = true\n"),
+				dir + "/Manifest":           manifestFile.Render(),
+				dir + "/foo-bin-1.0.ebuild": generatedEbuild("GoReleaser", oldSrc, ""),
+			}}
+			if tc.retained != nil {
+				snapshot.Files[dir+"/foo-bin-0.9.ebuild"] = tc.retained
+			}
+			if tc.verifiedOwner {
+				snapshot.DistfileOwners = map[string][]string{"foo-0.9.tar.gz": {"foo-bin-1.0.ebuild"}}
+			}
+			candidate := current
+			candidate.Ebuild = generatedEbuild("Gentoo Overlay Publisher", tc.sources, "")
+			changes, err := Plan(policy, snapshot, candidate)
+			require.NoError(t, err)
+			output := applySnapshot(snapshot, changes)
+			require.Equal(t, candidate.Ebuild, output.Files[dir+"/foo-bin-1.0.ebuild"])
+			digests := string(output.Files[dir+"/Manifest"])
+			require.Contains(t, digests, "DIST foo-1.0.tar.gz ")
+			if tc.prune {
+				require.NotContains(t, digests, "DIST foo-0.9.tar.gz ")
+			} else {
+				require.Contains(t, digests, "DIST foo-0.9.tar.gz ")
+			}
+			rerun, err := Plan(policy, output, candidate)
+			require.NoError(t, err)
+			require.Empty(t, rerun.Edits)
+		})
+	}
+}
+
+func TestOverlayRetentionCanPruneKnownSourcesBesideAnUnknownRemovedEbuild(t *testing.T) {
+	policy := preferences()
+	policy.KeepVersions = 2
+	policy.VersionRetentionStrategy = config.VersionRetentionStrategyKeepLatest
+	prior := &manifest.Manifest{}
+	for _, pv := range []string{"0.9", "1.0", "2.0"} {
+		prior.ReplaceDist(releaseCandidate(t, pv).Distfiles[0])
+	}
+	candidate := releaseCandidate(t, "3.0")
+	candidate.Ebuild = generatedEbuild("Gentoo Overlay Publisher", `amd64? ( https://example.org/new -> foo-3.0.tar.gz )`, "")
+	snapshot := Snapshot{Revision: "base", Complete: true, Files: map[string][]byte{
+		"metadata/layout.conf":      []byte("thin-manifests = true\n"),
+		dir + "/Manifest":           prior.Render(),
+		dir + "/foo-bin-0.9.ebuild": []byte("EAPI=8\ninherit unknown\n"),
+		dir + "/foo-bin-1.0.ebuild": generatedEbuild("GoReleaser", `amd64? ( https://example.org/old -> foo-1.0.tar.gz )`, ""),
+		dir + "/foo-bin-2.0.ebuild": generatedEbuild("GoReleaser", `amd64? ( https://example.org/retain -> foo-2.0.tar.gz )`, ""),
+	}}
+	changes, err := Plan(policy, snapshot, candidate)
+	require.NoError(t, err)
+	output := applySnapshot(snapshot, changes)
+	require.NotContains(t, output.Files, dir+"/foo-bin-0.9.ebuild")
+	require.NotContains(t, output.Files, dir+"/foo-bin-1.0.ebuild")
+	digests := string(output.Files[dir+"/Manifest"])
+	require.NotContains(t, digests, "DIST foo-1.0.tar.gz ")
+	for _, pv := range []string{"0.9", "2.0", "3.0"} {
+		require.Contains(t, digests, "DIST foo-"+pv+".tar.gz ")
+	}
+}
