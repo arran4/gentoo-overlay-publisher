@@ -170,6 +170,11 @@ func (s sourceFS) ReadDir(name string) ([]fs.DirEntry, error) {
 }
 
 func git(ctx context.Context, dir, token string, args ...string) (string, error) {
+	out, err := gitOutput(ctx, dir, token, args...)
+	return strings.TrimSpace(string(out)), err
+}
+
+func gitOutput(ctx context.Context, dir, token string, args ...string) ([]byte, error) {
 	prefix := []string{"-c", "core.hooksPath=/dev/null", "-c", "init.templateDir=", "-c", "protocol.allow=never", "-c", "protocol.https.allow=always", "-c", "http.followRedirects=false"}
 	cmd := exec.CommandContext(ctx, "git", append(prefix, args...)...)
 	cmd.Dir = dir
@@ -183,8 +188,7 @@ func git(ctx context.Context, dir, token string, args ...string) (string, error)
 		cmd.Env = append(cmd.Env, "GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=http.https://github.com/.extraHeader",
 			"GIT_CONFIG_VALUE_0=Authorization: Basic "+encoded)
 	}
-	out, err := cmd.Output()
-	return strings.TrimSpace(string(out)), err
+	return cmd.Output()
 }
 
 type repository struct {
@@ -368,34 +372,34 @@ func (t Target) Publish(ctx context.Context, policy config.Resolved, plan overla
 		if prior != nil && prior.Head.SHA != remoteHead {
 			return "", "", errors.New("existing overlay pull request moved while publication was checked")
 		}
-		if existingTree == proposedTree {
-			if prior != nil {
-				if err := t.ensureBase(ctx); err != nil {
-					return "", "", err
-				}
-				current, err := t.branchTip(ctx, forkURL, headRef)
-				if err != nil || current != remoteHead {
-					return "", "", errors.New("publication branch changed while checking for a no-op")
-				}
-				review, err := t.refreshReview(ctx, prior.Number, branch, prMarker, remoteHead)
-				if err != nil {
-					return "", "", err
-				}
-				if review.State == "closed" {
-					return review.URL, "skipped", nil
-				}
-				return review.URL, "noop", nil
-			}
-		} else {
-			if prior == nil {
-				return "", "", errors.New("changing a publication branch requires an existing publisher-owned pull request")
-			}
-			if _, err := git(ctx, dir, t.token, "fetch", "--quiet", "--no-tags", "--unshallow", forkURL, remoteHead); err != nil {
-				return "", "", errors.New("could not verify the history of the existing publication branch")
-			}
-			if err := t.verifyReviewHistory(ctx, policy, remoteHead, markerKey); err != nil {
+		sameTree := existingTree == proposedTree
+		if sameTree && prior != nil {
+			if err := t.ensureBase(ctx); err != nil {
 				return "", "", err
 			}
+			current, err := t.branchTip(ctx, forkURL, headRef)
+			if err != nil || current != remoteHead {
+				return "", "", errors.New("publication branch changed while checking for a no-op")
+			}
+			review, err := t.refreshReview(ctx, prior.Number, branch, prMarker, remoteHead)
+			if err != nil {
+				return "", "", err
+			}
+			if review.State == "closed" {
+				return review.URL, "skipped", nil
+			}
+			return review.URL, "noop", nil
+		}
+		if !sameTree && prior == nil {
+			return "", "", errors.New("changing a publication branch requires an existing publisher-owned pull request")
+		}
+		if _, err := git(ctx, dir, t.token, "fetch", "--quiet", "--no-tags", "--unshallow", forkURL, remoteHead); err != nil {
+			return "", "", errors.New("could not verify the history of the existing publication branch")
+		}
+		if err := t.verifyReviewHistory(ctx, policy, remoteHead, markerKey); err != nil {
+			return "", "", err
+		}
+		if !sameTree {
 			parent = remoteHead
 		}
 	} else if prior != nil {
@@ -504,20 +508,24 @@ func (t Target) verifyReviewHistory(ctx context.Context, policy config.Resolved,
 	if _, err := git(ctx, dir, "", "merge-base", "--is-ancestor", base, head); err != nil {
 		return errors.New("existing publication branch is not based on the current overlay base; ask a maintainer to review it")
 	}
-	messages, err := git(ctx, dir, "", "log", "--format=%x00%B", base+".."+head, "--")
-	if err != nil || messages == "" {
+	commits, err := git(ctx, dir, "", "log", "--format=%x00%P%n%B", base+".."+head, "--")
+	if err != nil || commits == "" {
 		return errors.New("could not verify publication commit history")
 	}
-	for message := range strings.SplitSeq(strings.TrimPrefix(messages, "\x00"), "\x00") {
+	for commit := range strings.SplitSeq(strings.TrimPrefix(commits, "\x00"), "\x00") {
+		parent, message, ok := strings.Cut(commit, "\n")
+		if !ok || !oidRE.MatchString(parent) {
+			return errors.New("existing review branch must have linear publication history")
+		}
 		if !hasMarker(message, marker) {
 			return errors.New("existing publication branch contains commits without publisher ownership")
 		}
 	}
-	paths, err := git(ctx, dir, "", "diff", "--name-only", "--no-renames", "-z", base, head, "--")
+	paths, err := gitOutput(ctx, dir, "", "log", "--format=", "--name-only", "--no-renames", "--no-ext-diff", "--no-textconv", "--ignore-submodules=none", "-z", base+".."+head, "--")
 	if err != nil {
 		return errors.New("could not verify existing publication paths")
 	}
-	for name := range strings.SplitSeq(strings.TrimSuffix(paths, "\x00"), "\x00") {
+	for name := range strings.SplitSeq(strings.TrimSuffix(string(paths), "\x00"), "\x00") {
 		if !localoverlay.AllowedEdit(policy, name) {
 			return errors.New("existing publication branch contains changes outside the package")
 		}
