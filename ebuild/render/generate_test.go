@@ -242,3 +242,23 @@ func TestForkYAMLFlowsThroughTypedProgram(t *testing.T) {
 		require.Contains(t, got.Ebuild, fragment)
 	}
 }
+
+func TestGenerateRejectsEscapingInstallPaths(t *testing.T) {
+	for name, item := range map[string]config.InstallItem{
+		"destination traversal": {Src: "bin1", Dst: "/opt/../../etc/x"},
+		"relative traversal":    {Src: "bin1", Dst: "../../etc/x"},
+		"source traversal":      {Src: "../x"},
+		"newline":               {Src: "bin1\nx"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := policy("foo")
+			p.Doins = []config.InstallItem{item}
+			_, err := render.Generate(p, published("foo", "amd64"), "1.0.0", nil)
+			require.Error(t, err)
+		})
+	}
+	p := policy("foo")
+	p.Dosym = []config.InstallItem{{Src: "../lib/foo/bin1", Dst: "/usr/bin/foo-link"}}
+	_, err := render.Generate(p, published("foo", "amd64"), "1.0.0", nil)
+	require.NoError(t, err)
+}

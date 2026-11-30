@@ -263,3 +263,72 @@ func TestResolveExplicitDefaultRefusesAmbiguousImplicitIDs(t *testing.T) {
 		t.Fatalf("expected an ambiguous implicit-ID match, got %v", err)
 	}
 }
+
+func TestTypedEntriesPresence(t *testing.T) {
+	no := false
+	base := layer(t, "base", `gentoo_overlays:
+  - name: demo
+    license: MIT
+    homepage: https://example.org
+    meta_cache: true
+    skip_files_validation: true
+    keep_versions: 2
+    version_retention_strategy: keep_latest
+    dodoc: [README]
+    doman: [demo.1]
+    thin_manifests: true
+    repository: {pull_request: {draft: true}}
+`)
+	typed, err := config.FromTypedEntries("typed", config.TypedEntry{
+		Overlay: config.GentooOverlay{
+			Name: "demo",
+			ReconcilePolicy: config.ReconcilePolicy{
+				ThinManifests: &no,
+			},
+			InstallPolicy: config.InstallPolicy{Dodoc: []string{}, Eclasses: []string{}},
+		},
+		Set:   []string{"meta_cache", "skip_files_validation", "keep_versions", "dodoc", "eclasses", "repository.pull_request.base.branch"},
+		Clear: []string{"homepage", "doman", "version_retention_strategy"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	resolved, err := config.Resolve(config.Context{}, base, typed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := resolved[0]
+	if got.MetaCache || got.SkipFilesValidation || got.KeepVersions != 0 || got.Homepage != "" || got.Doman != nil ||
+		got.Dodoc == nil || len(got.Dodoc) != 0 || got.VersionRetentionStrategy != "" || *got.ThinManifests ||
+		!*got.Repository.PullRequest.Draft || got.Repository.PullRequest.Base.Branch != "" {
+		t.Fatalf("typed overrides were not applied: %+v", got)
+	}
+	for _, key := range []string{"meta_cache", "keep_versions", "homepage", "doman", "dodoc"} {
+		if got.Provenance[key] != "typed" {
+			t.Errorf("provenance %s = %q", key, got.Provenance[key])
+		}
+	}
+	// Without Set or Clear, existing FromTyped semantics are unchanged.
+	plain, err := config.FromTyped("plain", config.GentooOverlay{Name: "demo"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	resolved, err = config.Resolve(config.Context{}, base, plain)
+	if err != nil || !resolved[0].MetaCache || resolved[0].KeepVersions != 2 {
+		t.Fatalf("omitted typed zero values must inherit: %v %+v", err, resolved)
+	}
+}
+
+func TestTypedEntriesRejectBadPaths(t *testing.T) {
+	for _, entry := range []config.TypedEntry{
+		{Set: []string{"no_such_field"}},
+		{Clear: []string{"repository.nope"}},
+		{Set: []string{"meta_cache"}, Clear: []string{"meta_cache"}},
+		{Set: []string{"repository.token"}},
+	} {
+		entry.Overlay.Name = "demo"
+		if _, err := config.FromTypedEntries("typed", entry); err == nil {
+			t.Errorf("expected an error for %+v", entry)
+		}
+	}
+}
