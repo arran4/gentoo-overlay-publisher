@@ -9,6 +9,8 @@ import (
 	"io/fs"
 	"net/http"
 	"net/url"
+	"regexp"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -40,7 +42,7 @@ func (g GitHub) ByTag(ctx context.Context, repo, tag string) (Published, error) 
 		return Published{}, errors.New("invalid release tag")
 	}
 	var data githubRelease
-	if err := g.get(ctx, repo, "releases/tags/"+url.PathEscape(tag), &data); err != nil {
+	if _, err := g.get(ctx, repo, "releases/tags/"+url.PathEscape(tag), &data); err != nil {
 		return Published{}, err
 	}
 	if data.Tag != tag {
@@ -51,9 +53,17 @@ func (g GitHub) ByTag(ctx context.Context, repo, tag string) (Published, error) 
 
 func (g GitHub) Latest(ctx context.Context, repo string, prerelease bool) (Published, error) {
 	var selected githubRelease
-	if prerelease {
+	if !prerelease {
+		if _, err := g.get(ctx, repo, "releases/latest", &selected); err != nil {
+			return Published{}, err
+		}
+		return g.release(ctx, repo, selected)
+	}
+
+	for page := 1; ; page++ {
 		var data []githubRelease
-		if err := g.get(ctx, repo, "releases?per_page=100", &data); err != nil {
+		headers, err := g.get(ctx, repo, "releases?per_page=100&page="+strconv.Itoa(page), &data)
+		if err != nil {
 			return Published{}, err
 		}
 		for _, item := range data {
@@ -64,10 +74,32 @@ func (g GitHub) Latest(ctx context.Context, repo string, prerelease bool) (Publi
 				selected = item
 			}
 		}
-	} else if err := g.get(ctx, repo, "releases/latest", &selected); err != nil {
-		return Published{}, err
+		more, err := nextReleasePage(headers, page+1)
+		if err != nil {
+			return Published{}, err
+		}
+		if !more {
+			break
+		}
 	}
 	return g.release(ctx, repo, selected)
+}
+
+var nextReleaseLink = regexp.MustCompile(`<([^>]*)>[ \t]*;[ \t]*rel=(?:"next"|next)(?:[ \t]*[,;]|[ \t]*$)`)
+
+func nextReleasePage(headers http.Header, expected int) (bool, error) {
+	links := nextReleaseLink.FindAllStringSubmatch(strings.Join(headers.Values("Link"), ","), -1)
+	if len(links) == 0 {
+		return false, nil
+	}
+	// GitHub's next link can use a numeric repository path. Verify forward
+	// progress, then construct the request from the already verified repo.
+	next, err := url.Parse(links[0][1])
+	if len(links) != 1 || err != nil || next.Scheme != "https" || next.Host != "api.github.com" || next.User != nil ||
+		next.Query().Get("page") != strconv.Itoa(expected) {
+		return false, githubInvalidReleasePagination
+	}
+	return true, nil
 }
 
 type gitObject struct {
@@ -87,7 +119,7 @@ func (g GitHub) release(ctx context.Context, repo string, data githubRelease) (P
 		Ref    string    `json:"ref"`
 		Object gitObject `json:"object"`
 	}
-	if err := g.get(ctx, repo, "git/ref/tags/"+url.PathEscape(data.Tag), &ref); err != nil {
+	if _, err := g.get(ctx, repo, "git/ref/tags/"+url.PathEscape(data.Tag), &ref); err != nil {
 		return Published{}, err
 	}
 	if ref.Ref != "refs/tags/"+data.Tag {
@@ -103,7 +135,7 @@ func (g GitHub) release(ctx context.Context, repo string, data githubRelease) (P
 		var tag struct {
 			Object gitObject `json:"object"`
 		}
-		if err := g.get(ctx, repo, "git/tags/"+object.SHA, &tag); err != nil {
+		if _, err := g.get(ctx, repo, "git/tags/"+object.SHA, &tag); err != nil {
 			return Published{}, err
 		}
 		object = tag.Object
@@ -134,7 +166,7 @@ func (g GitHub) ReadReleaseFile(ctx context.Context, commit, name string) (Sourc
 		Content  []byte `json:"content"`
 		Path     string `json:"path"`
 	}
-	if err := g.get(ctx, g.Repository, "contents/"+strings.Join(pieces, "/")+"?ref="+commit, &response); err != nil {
+	if _, err := g.get(ctx, g.Repository, "contents/"+strings.Join(pieces, "/")+"?ref="+commit, &response); err != nil {
 		return SourceFile{}, err
 	}
 	if response.Type != "file" || response.Encoding != "base64" || response.Path != name {
@@ -145,14 +177,14 @@ func (g GitHub) ReadReleaseFile(ctx context.Context, commit, name string) (Sourc
 
 const maxAPIResponse = 16 << 20
 
-func (g GitHub) get(ctx context.Context, repo, endpoint string, result any) error {
+func (g GitHub) get(ctx context.Context, repo, endpoint string, result any) (http.Header, error) {
 	if !repoPattern.MatchString(repo) || strings.Contains(repo, "..") ||
 		g.Repository != "" && !strings.EqualFold(g.Repository, repo) {
-		return errors.New("API access must use the verified producer repository")
+		return nil, errors.New("API access must use the verified producer repository")
 	}
 	req, err := http.NewRequestWithContext(ctx, "GET", "https://api.github.com/repos/"+repo+"/"+endpoint, nil)
 	if err != nil {
-		return errors.New("could not build GitHub API request")
+		return nil, errors.New("could not build GitHub API request")
 	}
 	req.Header.Set("Accept", "application/vnd.github+json")
 	if g.Token != "" {
@@ -165,20 +197,20 @@ func (g GitHub) get(ctx context.Context, repo, endpoint string, result any) erro
 	client.CheckRedirect = func(_ *http.Request, _ []*http.Request) error { return http.ErrUseLastResponse }
 	resp, err := client.Do(req)
 	if err != nil {
-		return errors.New("GitHub API request failed")
+		return nil, errors.New("GitHub API request failed")
 	}
 	defer resp.Body.Close()
 	switch resp.StatusCode {
 	case http.StatusOK:
 	case http.StatusNotFound:
-		return fs.ErrNotExist
+		return nil, fs.ErrNotExist
 	case http.StatusUnauthorized:
-		return githubAuthenticationFailed
+		return nil, githubAuthenticationFailed
 	case http.StatusTooManyRequests:
-		return githubRateLimited
+		return nil, githubRateLimited
 	case http.StatusForbidden:
 		if resp.Header.Get("X-RateLimit-Remaining") == "0" || resp.Header.Get("Retry-After") != "" {
-			return githubRateLimited
+			return nil, githubRateLimited
 		}
 		// GitHub can signal a secondary limit in the message alone. Use a
 		// bounded portion for classification and keep it out of diagnostics.
@@ -187,25 +219,26 @@ func (g GitHub) get(ctx context.Context, repo, endpoint string, result any) erro
 		}
 		if json.NewDecoder(io.LimitReader(resp.Body, 4096)).Decode(&failure) == nil &&
 			strings.Contains(strings.ToLower(failure.Message), "secondary rate limit") {
-			return githubRateLimited
+			return nil, githubRateLimited
 		}
-		return githubAccessDenied
+		return nil, githubAccessDenied
 	default:
-		return fmt.Errorf("GitHub API returned status %d", resp.StatusCode)
+		return nil, fmt.Errorf("GitHub API returned status %d", resp.StatusCode)
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxAPIResponse+1))
 	if err != nil || len(body) > maxAPIResponse || json.Unmarshal(body, result) != nil {
-		return errors.New("invalid or incomplete GitHub API response")
+		return nil, errors.New("invalid or incomplete GitHub API response")
 	}
-	return nil
+	return resp.Header, nil
 }
 
 type githubReadDiagnostic string
 
 const (
-	githubRateLimited          githubReadDiagnostic = "GitHub API rate limit reached. Retry after the limit resets. For unauthenticated reads, use GENTOO_SOURCE_TOKEN or the Action's source-token input"
-	githubAuthenticationFailed githubReadDiagnostic = "GitHub API authentication failed. Check that the source token is valid"
-	githubAccessDenied         githubReadDiagnostic = "GitHub API denied access. Check that the source token can read the producer repository"
+	githubRateLimited              githubReadDiagnostic = "GitHub API rate limit reached. Retry after the limit resets. For unauthenticated reads, use GENTOO_SOURCE_TOKEN or the Action's source-token input"
+	githubAuthenticationFailed     githubReadDiagnostic = "GitHub API authentication failed. Check that the source token is valid"
+	githubAccessDenied             githubReadDiagnostic = "GitHub API denied access. Check that the source token can read the producer repository"
+	githubInvalidReleasePagination githubReadDiagnostic = "GitHub release pagination could not be verified. Specify an explicit release tag"
 )
 
 func (d githubReadDiagnostic) Error() string { return string(d) }
@@ -216,7 +249,7 @@ func sourceReadFailure(operation string, cause error) error {
 	var diagnostic githubReadDiagnostic
 	errors.As(cause, &diagnostic)
 	switch diagnostic {
-	case githubRateLimited, githubAuthenticationFailed, githubAccessDenied:
+	case githubRateLimited, githubAuthenticationFailed, githubAccessDenied, githubInvalidReleasePagination:
 		return fmt.Errorf("%s. %w", operation, diagnostic)
 	default:
 		return errors.New(operation)
