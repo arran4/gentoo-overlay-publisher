@@ -41,6 +41,7 @@ archives:
   - id: app
     ids: [cli]
     wrap_in_directory: true
+    strip_binary_directory: true
     formats: tar.gz
     format_overrides: [{goos: windows, formats: "zip"}]
 release:
@@ -71,7 +72,8 @@ gentoo_overlays:
 			}
 			if got.Path != "" {
 				if got.Commit != commit || got.Hints.ProjectName != "demo" || got.Hints.Builds[0].Binary != "demo" ||
-					got.Hints.Archives[0].Formats[0] != "tar.gz" || got.Hints.Release.GitHub.Owner != "source" ||
+					got.Hints.Archives[0].Formats[0] != "tar.gz" || !got.Hints.Archives[0].StripBinaryDirectory ||
+					got.Hints.Release.GitHub.Owner != "source" ||
 					got.Overlay.Document().Overlays[0].License != "MIT" {
 					t.Fatalf("hints or Gentoo stanza missing: %+v", got)
 				}
