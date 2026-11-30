@@ -91,8 +91,6 @@ Build with `go build ./cmd/gentoo-overlay-publisher`. A single invocation defaul
 
 Go callers can use the typed [configuration](docs/configuration-api.md), `release`, `ebuild/ir`, `ebuild/render`, and [overlay planning](docs/overlay-api.md) packages in one module.
 
-## Development
-
-Check the [implementation forest](docs/implementation-forest.md) for branch ownership and verification. The pinned extraction source and original MIT attribution are in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+See the [Action reference](docs/action.md) for inputs, outputs and troubleshooting and [source attribution](THIRD_PARTY_NOTICES.md) for the original MIT notices.
 
 [GitHub Pages](https://arran4.github.io/gentoo-overlay-publisher/) · [MIT license](LICENSE.md)
