@@ -122,7 +122,7 @@ func ReadConfig(ctx context.Context, from ConfigSource, commit, mode string) (Co
 			return Config{}, fmt.Errorf("GoReleaser config not found at the release commit")
 		}
 		if err != nil {
-			return Config{}, fmt.Errorf("could not read GoReleaser config at the release commit")
+			return Config{}, sourceReadFailure("could not read GoReleaser config at the release commit", err)
 		}
 		if !strings.EqualFold(file.Commit, commit) {
 			return Config{}, fmt.Errorf("GoReleaser config came from a different commit than the published release")
