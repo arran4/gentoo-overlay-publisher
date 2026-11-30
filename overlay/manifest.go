@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"path"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -193,7 +194,7 @@ func reconcileManifest(files map[string][]byte, directory string, layout layoutP
 			if name == "" {
 				continue
 			}
-			if !strings.HasPrefix(name, directory+"/") {
+			if !safePath(record.Name) || !strings.HasPrefix(name, directory+"/") {
 				return fmt.Errorf("existing package Manifest contains an invalid file record path")
 			}
 			if _, available := files[name]; !available && (record.Type != "EBUILD" || !slices.Contains(deleted, record.Name)) {
@@ -209,16 +210,14 @@ func reconcileManifest(files map[string][]byte, directory string, layout layoutP
 				continue
 			}
 			relative := strings.TrimPrefix(name, directory+"/")
-			if !safePath(relative) || strings.ContainsAny(relative, " \t") {
+			if !safePath(relative) {
 				return fmt.Errorf("cannot represent package file in thick Manifest")
 			}
-			recordType := "MISC"
-			if auxiliary, ok := strings.CutPrefix(relative, "files/"); ok {
-				recordType, relative = "AUX", auxiliary
-			} else if strings.HasSuffix(relative, ".ebuild") && !strings.Contains(relative, "/") {
-				recordType = "EBUILD"
+			recordType, recordName := packageManifestFile(relative)
+			if recordType == "" {
+				continue
 			}
-			record, err := hasher.HashBytes(recordType, relative, files[name])
+			record, err := hasher.HashBytes(recordType, recordName, files[name])
 			if err != nil {
 				return err
 			}
@@ -229,6 +228,37 @@ func reconcileManifest(files map[string][]byte, directory string, layout layoutP
 		files[manifestPath] = content
 	}
 	return nil
+}
+
+var manifestFileName = regexp.MustCompile(`^[A-Za-z0-9._+/-]+$`)
+
+// packageManifestFile selects the real package files included by Portage's
+// thick Manifest generation. Unlisted files remain part of the package tree.
+func packageManifestFile(relative string) (string, string) {
+	if strings.HasPrefix(relative, ".") || relative == "Manifest" {
+		return "", ""
+	}
+	if aux, ok := strings.CutPrefix(relative, "files/"); ok {
+		if strings.HasPrefix(aux, "digest-") || !manifestFileName.MatchString(aux) {
+			return "", ""
+		}
+		for segment := range strings.SplitSeq(aux, "/") {
+			if segment == "CVS" || strings.HasPrefix(segment, ".") {
+				return "", ""
+			}
+		}
+		return "AUX", aux
+	}
+	if strings.Contains(relative, "/") {
+		return "", ""
+	}
+	if isVisibleEbuild(relative) {
+		return "EBUILD", relative
+	}
+	if !manifestFileName.MatchString(relative) {
+		return "", ""
+	}
+	return "MISC", relative
 }
 
 func digestSize(algorithm string) int {

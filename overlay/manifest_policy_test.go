@@ -106,3 +106,67 @@ func TestOverlayDistfileHashSelectionPreservesMatchingExistingDigests(t *testing
 	require.ErrorContains(t, err, "collides with an existing DIST record")
 	require.Empty(t, plan.Edits)
 }
+
+func TestOverlayThickManifestMatchesPortagePackageFileSelection(t *testing.T) {
+	files := map[string][]byte{
+		dir + "/.draft.ebuild":              []byte("ignored hidden ebuild"),
+		dir + "/.editor":                    []byte("ignored hidden setting"),
+		dir + "/ChangeLog":                  []byte("misc"),
+		dir + "/file with space":            []byte("invalid misc name"),
+		dir + "/notes/packaging.md":         []byte("outside top-level misc"),
+		dir + "/files/.keep":                []byte("ignored auxiliary file"),
+		dir + "/files/.notes/draft.patch":   []byte("ignored auxiliary directory"),
+		dir + "/files/child/CVS/Entries":    []byte("ignored CVS data"),
+		dir + "/files/child/digest-example": []byte("nested filename is eligible"),
+		dir + "/files/child/existing.patch": []byte("eligible patch"),
+		dir + "/files/digest-foo-bin-1.0":   []byte("ignored legacy digest"),
+		dir + "/files/invalid@name.patch":   []byte("invalid auxiliary name"),
+		dir + "/foo-bin-0.9.ebuild":         []byte("EAPI=8\n"),
+		"other/package/foo-bin-0.9.ebuild":  []byte("unrelated"),
+	}
+	snapshot := Snapshot{Revision: "base", Complete: true, Files: files}
+	candidate := releaseCandidate(t, "1.0")
+	candidate.Auxiliary = map[string][]byte{"child/added.patch": []byte("new patch")}
+	plan, err := Plan(preferences(), snapshot, candidate)
+	require.NoError(t, err)
+	updated := applySnapshot(snapshot, plan)
+	for name, content := range files {
+		require.Equal(t, content, updated.Files[name], name)
+	}
+	parsed, err := manifest.ParseManifest(updated.Files[dir+"/Manifest"])
+	require.NoError(t, err)
+	var records []string
+	for _, record := range parsed.Records() {
+		records = append(records, record.Type+" "+record.Name)
+	}
+	require.Equal(t, []string{
+		"AUX child/added.patch", "AUX child/digest-example", "AUX child/existing.patch",
+		"DIST foo-1.0.tar.gz", "EBUILD foo-bin-0.9.ebuild", "EBUILD foo-bin-1.0.ebuild", "MISC ChangeLog",
+	}, records)
+	rerun, err := Plan(preferences(), updated, candidate)
+	require.NoError(t, err)
+	require.Empty(t, rerun.Edits)
+}
+
+func TestOverlayThickManifestRejectsAnAuxiliaryRecordOutsideFiles(t *testing.T) {
+	snapshot := Snapshot{Revision: "base", Complete: true, Files: map[string][]byte{
+		dir + "/metadata.xml": []byte("<pkgmetadata/>"),
+		dir + "/Manifest":     []byte("AUX ../metadata.xml 14 SHA256 historic\n"),
+	}}
+	plan, err := Plan(preferences(), snapshot, releaseCandidate(t, "1.0"))
+	require.ErrorContains(t, err, "invalid file record path")
+	require.Empty(t, plan.Edits)
+}
+
+func TestOverlayRejectsAnEbuildFilenameThatPortageCannotLoad(t *testing.T) {
+	for _, thin := range []bool{true, false} {
+		policy := preferences()
+		policy.ThinManifests = &thin
+		snapshot := Snapshot{Revision: "base", Complete: true, Files: map[string][]byte{
+			dir + "/other-bin-0.9.ebuild": []byte("EAPI=8\n"),
+		}}
+		plan, err := Plan(policy, snapshot, releaseCandidate(t, "1.0"))
+		require.ErrorContains(t, err, "invalid existing ebuild filename")
+		require.Empty(t, plan.Edits)
+	}
+}

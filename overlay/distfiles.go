@@ -25,7 +25,7 @@ func obsoleteDistfiles(snapshot Snapshot, directory string, superseded []string,
 	}
 	obsolete := make(map[string]bool)
 	for filename, content := range snapshot.Files {
-		if path.Dir(filename) != directory || !strings.HasSuffix(filename, ".ebuild") {
+		if path.Dir(filename) != directory || !isVisibleEbuild(path.Base(filename)) {
 			continue
 		}
 		removed := slices.Contains(superseded, path.Base(filename))
