@@ -272,6 +272,21 @@ func (t Target) findReview(ctx context.Context, branch, marker string) (*pull, e
 	return closed, nil
 }
 
+func (t Target) refreshReview(ctx context.Context, number int, branch, marker string, heads ...string) (pull, error) {
+	var current pull
+	endpoint := "repos/" + t.baseRepo + "/pulls/" + strconv.Itoa(number)
+	if err := t.api(ctx, "GET", endpoint, nil, &current); err != nil {
+		return pull{}, fmt.Errorf("could not refresh the existing overlay pull request: %w", err)
+	}
+	if current.Number != number || !t.ownsPull(current, branch, marker, "") || !slices.Contains(heads, current.Head.SHA) {
+		return pull{}, errors.New("existing overlay pull request ownership or refs changed; inspect the PR and rerun")
+	}
+	if current.State != "open" && current.State != "closed" {
+		return pull{}, errors.New("GitHub returned an unexpected overlay pull request state")
+	}
+	return current, nil
+}
+
 func (t Target) pullRequestFields(branch, title, body string, draft bool) map[string]any {
 	owner, repo, _ := strings.Cut(t.fork, "/")
 	fields := map[string]any{
@@ -362,7 +377,14 @@ func (t Target) Publish(ctx context.Context, policy config.Resolved, plan overla
 				if err != nil || current != remoteHead {
 					return "", "", errors.New("publication branch changed while checking for a no-op")
 				}
-				return prior.URL, "noop", nil
+				review, err := t.refreshReview(ctx, prior.Number, branch, prMarker, remoteHead)
+				if err != nil {
+					return "", "", err
+				}
+				if review.State == "closed" {
+					return review.URL, "skipped", nil
+				}
+				return review.URL, "noop", nil
 			}
 		} else {
 			if prior == nil {
@@ -386,15 +408,37 @@ func (t Target) Publish(ctx context.Context, policy config.Resolved, plan overla
 		if err != nil {
 			return "", "", err
 		}
+		if prior != nil {
+			review, err := t.refreshReview(ctx, prior.Number, branch, prMarker, remoteHead)
+			if err != nil {
+				return "", "", err
+			}
+			if review.State == "closed" {
+				return review.URL, "skipped", nil
+			}
+		}
 		if err := t.pushReview(ctx, headRef, remoteHead, commit); err != nil {
 			return "", "", err
 		}
 		expectedHead = commit
 		if prior != nil {
 			if err := t.ensureBase(ctx); err != nil {
-				return "", "", err
+				return "", "", fmt.Errorf("review branch was pushed, but the base could not be reverified: %w", err)
 			}
-			return prior.URL, "published", nil
+			// GitHub's PR metadata can briefly show the previous commit after a
+			// push. Verify the current Git ref independently in that case too.
+			review, err := t.refreshReview(ctx, prior.Number, branch, prMarker, expectedHead, remoteHead)
+			if err != nil {
+				return "", "", fmt.Errorf("review branch was pushed, but the pull request could not be reverified: %w", err)
+			}
+			if review.State == "closed" {
+				return "", "", errors.New("review branch was pushed, but its pull request closed during publication")
+			}
+			current, err := t.branchTip(ctx, forkURL, headRef)
+			if err != nil || current != expectedHead {
+				return "", "", errors.New("review branch was pushed, but its expected commit could not be reverified")
+			}
+			return review.URL, "published", nil
 		}
 	}
 	body := prMarker + "\n\nPublished upstream release " + identity.URL + "\n\nResolved tag " + identity.Tag +
