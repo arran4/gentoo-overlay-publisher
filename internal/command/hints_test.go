@@ -4,6 +4,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -76,4 +77,30 @@ func TestExplicitHistoryCanBypassUnreadableDistMetadata(t *testing.T) {
 	require.ErrorContains(t, err, "could not read GoReleaser metadata")
 	_, _, err = runtimeHints(t.Context(), options{})
 	require.ErrorContains(t, err, "could not read GoReleaser metadata")
+}
+
+func TestRuntimeHintsBindsReleaseEventToTheWorkflowContext(t *testing.T) {
+	dir := t.TempDir()
+	t.Chdir(dir)
+	event := filepath.Join(dir, "event.json")
+	require.NoError(t, os.WriteFile(event, []byte(`{"action":"published","repository":{"full_name":"owner/source"},"release":{"tag_name":"v1.0.0"}}`), 0o600))
+	t.Setenv("GITHUB_EVENT_NAME", "release")
+	t.Setenv("GITHUB_EVENT_PATH", event)
+	t.Setenv("GITHUB_REPOSITORY", "Owner/Source")
+	t.Setenv("GITHUB_REF", "refs/tags/v1.0.0")
+	t.Setenv("GITHUB_SHA", strings.Repeat("a", 40))
+
+	hints, _, err := runtimeHints(t.Context(), options{})
+	require.NoError(t, err)
+	require.Equal(t, "owner/source", hints.Event.Repository)
+	require.Equal(t, "refs/tags/v1.0.0", hints.Event.Ref)
+	require.Equal(t, strings.Repeat("a", 40), hints.Event.Commit)
+
+	t.Setenv("GITHUB_REPOSITORY", "owner/unrelated")
+	_, _, err = runtimeHints(t.Context(), options{releaseRepo: "owner/source"})
+	require.ErrorContains(t, err, "differs from the workflow repository")
+
+	hints, _, err = runtimeHints(t.Context(), options{releaseRepo: "owner/source", tag: "v0.9.0"})
+	require.NoError(t, err)
+	require.Equal(t, "v0.9.0", hints.ExplicitTag)
 }
