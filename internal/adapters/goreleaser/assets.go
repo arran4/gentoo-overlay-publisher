@@ -43,13 +43,14 @@ type indexedArchive struct {
 }
 
 type archiveInput struct {
-	asset   Asset
-	id      string
-	arch    string
-	format  string
-	wrapped string
-	bins    []string
-	indexed *indexedArchive
+	asset                Asset
+	id                   string
+	arch                 string
+	format               string
+	wrapped              string
+	bins                 []string
+	stripBinaryDirectory *bool // nil when the archive's tagged policy is unavailable
+	indexed              *indexedArchive
 }
 
 // ResolveArchives verifies public downloads and lowers only allowlisted
@@ -142,6 +143,14 @@ func fromIndex(identity release.Identity, options ArchiveOptions, assets map[str
 	if err := json.Unmarshal(options.ArtifactIndex, &index); err != nil {
 		return nil, errors.New("invalid GoReleaser artifact index")
 	}
+	stripDirectories := make(map[string]*bool, len(options.Config.Archives))
+	for _, spec := range options.Config.Archives {
+		id := spec.ID
+		if id == "" {
+			id = "default"
+		}
+		stripDirectories[id] = &spec.StripBinaryDirectory
+	}
 	var result []archiveInput
 	byName := make(map[string]archiveInput)
 	for _, item := range index {
@@ -163,7 +172,8 @@ func fromIndex(identity release.Identity, options ArchiveOptions, assets map[str
 			return nil, errors.New("dist artifact index lists a selected archive more than once")
 		}
 		input := archiveInput{asset: asset, id: item.Extra.ID, arch: item.GOARCH,
-			format: format, wrapped: item.Extra.Wrapped, bins: item.Extra.Bins, indexed: &item}
+			format: format, wrapped: item.Extra.Wrapped, bins: item.Extra.Bins,
+			stripBinaryDirectory: stripDirectories[item.Extra.ID], indexed: &item}
 		result = append(result, input)
 		byName[item.Name] = input
 	}
@@ -240,7 +250,8 @@ func fromPublished(identity release.Identity, options ArchiveOptions, assets map
 							return nil, err
 						}
 					}
-					matches = append(matches, archiveInput{asset: asset, id: spec.ID, arch: arch, format: format, bins: bins, wrapped: wrapped})
+					matches = append(matches, archiveInput{asset: asset, id: spec.ID, arch: arch,
+						format: format, bins: bins, wrapped: wrapped, stripBinaryDirectory: &spec.StripBinaryDirectory})
 				}
 			}
 		}

@@ -119,23 +119,21 @@ func inspectArchive(input archiveInput, data []byte) (release.Archive, error) {
 	} else {
 		for _, wanted := range input.bins {
 			wanted = strings.TrimPrefix(wanted, "./")
-			if elfMembers[wanted] == input.arch {
-				binaries = append(binaries, wanted)
-				continue
-			}
-			match := ""
-			for name, arch := range elfMembers {
-				if arch == input.arch && path.Base(name) == path.Base(wanted) {
-					if match != "" {
-						return release.Archive{}, errors.New("configured executable matches multiple archive members")
-					}
-					match = name
+			base := path.Base(wanted)
+			if input.stripBinaryDirectory != nil {
+				if *input.stripBinaryDirectory {
+					wanted = base
 				}
+			} else if base != wanted && elfMembers[base] == input.arch {
+				if elfMembers[wanted] == input.arch {
+					return release.Archive{}, errors.New("GoReleaser binary matches both the original and stripped paths; supply its tagged archive configuration")
+				}
+				wanted = base
 			}
-			if match == "" {
+			if elfMembers[wanted] != input.arch {
 				return release.Archive{}, errors.New("configured executable is missing or has the wrong Linux architecture")
 			}
-			binaries = append(binaries, match)
+			binaries = append(binaries, wanted)
 		}
 	}
 
