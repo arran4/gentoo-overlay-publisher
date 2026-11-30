@@ -55,6 +55,7 @@ type BuildHint struct {
 	ID      string   `yaml:"id"`
 	Builder string   `yaml:"builder"`
 	Binary  string   `yaml:"binary"`
+	Skip    string   `yaml:"skip"`
 	GOOS    []string `yaml:"goos"`
 	GOARCH  []string `yaml:"goarch"`
 	GOARM   []string `yaml:"goarm"`

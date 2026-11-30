@@ -51,6 +51,7 @@ type archiveInput struct {
 	format               string
 	wrapped              string
 	bins                 []string
+	conditionalBins      []string
 	checksum             publishedChecksum
 	stripBinaryDirectory *bool // nil when the archive's tagged policy is unavailable
 	indexed              *indexedArchive
@@ -95,6 +96,9 @@ func ResolveArchives(ctx context.Context, reader AssetReader, selected SelectedR
 			return release.Release{}, fmt.Errorf("multiple Linux archives match archive ID %q on %s; select a unique GoReleaser build", input.id, input.arch)
 		}
 		seen[key], ids[input.id] = true, true
+		if !selected.UseDist && len(input.conditionalBins) > 0 {
+			return release.Release{}, errors.New("templated GoReleaser build skip requires matching dist artifact metadata")
+		}
 		if !validAssetURL(selected.Identity, input.asset) {
 			return release.Release{}, errors.New("invalid public release download URL")
 		}
@@ -223,8 +227,21 @@ func fromIndex(identity release.Identity, options ArchiveOptions, assets map[str
 			if spec != nil && strings.TrimSuffix(local.wrapped, "/") != strings.TrimSuffix(expected.wrapped, "/") {
 				return nil, errors.New("dist archive wrapper conflicts with the tagged GoReleaser configuration")
 			}
-			if len(expected.bins) > 0 {
-				strip := expected.stripBinaryDirectory != nil && *expected.stripBinaryDirectory
+			strip := expected.stripBinaryDirectory != nil && *expected.stripBinaryDirectory
+			if len(expected.conditionalBins) > 0 {
+				if len(local.bins) == 0 {
+					return nil, errors.New("templated GoReleaser build skip requires binary names in the matching dist artifact index")
+				}
+				indexed := normalizedBinaryPaths(local.bins, strip)
+				required := normalizedBinaryPaths(expected.bins, strip)
+				conditional := normalizedBinaryPaths(expected.conditionalBins, strip)
+				if slices.ContainsFunc(required, func(name string) bool { return !slices.Contains(indexed, name) }) ||
+					slices.ContainsFunc(indexed, func(name string) bool {
+						return !slices.Contains(required, name) && !slices.Contains(conditional, name)
+					}) {
+					return nil, errors.New("dist archive binaries conflict with the tagged GoReleaser configuration")
+				}
+			} else if len(expected.bins) > 0 {
 				if len(local.bins) > 0 && !slices.Equal(normalizedBinaryPaths(local.bins, strip), normalizedBinaryPaths(expected.bins, strip)) {
 					return nil, errors.New("dist archive binaries conflict with the tagged GoReleaser configuration")
 				}
@@ -245,7 +262,7 @@ func (hints Hints) releaseProjectName(repository string) string {
 
 func (input *archiveInput) applyTaggedLayout(identity release.Identity, hints Hints, spec ArchiveHint) (bool, error) {
 	project := hints.releaseProjectName(identity.Repository)
-	bins, covered, err := binaryHints(hints.Builds, spec, project, identity, input.arch, input.arm)
+	bins, conditional, covered, err := binaryHints(hints.Builds, spec, project, identity, input.arch, input.arm)
 	if err != nil || !covered {
 		return false, err
 	}
@@ -261,7 +278,7 @@ func (input *archiveInput) applyTaggedLayout(identity release.Identity, hints Hi
 			return false, err
 		}
 	}
-	input.bins, input.wrapped = bins, wrapped
+	input.bins, input.conditionalBins, input.wrapped = bins, conditional, wrapped
 	input.stripBinaryDirectory = &spec.StripBinaryDirectory
 	return true, nil
 }
@@ -402,14 +419,17 @@ func matchArchive(stem, tmpl, project string, identity release.Identity, arch st
 	return "", false, nil
 }
 
-func binaryHints(builds []BuildHint, archive ArchiveHint, project string, identity release.Identity, arch, arm string) ([]string, bool, error) {
+func binaryHints(builds []BuildHint, archive ArchiveHint, project string, identity release.Identity, arch, arm string) (required, conditional []string, covered bool, err error) {
 	if len(builds) == 0 {
-		return nil, true, nil
+		return nil, nil, true, nil
 	}
-	var bins []string
-	covered := false
 	restrictIDs := len(archive.IDs) > 0 || len(archive.Builds) > 0
 	for _, build := range builds {
+		// GoReleaser trims and case-folds the rendered value before checking
+		// for true. A template's outcome must come from the actual release.
+		if strings.EqualFold(strings.TrimSpace(build.Skip), "true") {
+			continue
+		}
 		id := build.ID
 		if id == "" {
 			id = project
@@ -424,12 +444,17 @@ func binaryHints(builds []BuildHint, archive ArchiveHint, project string, identi
 		}
 		binary, err := archiveTemplate(binary, archiveTemplateValues(project, identity, arch, arm))
 		if err != nil {
-			return nil, false, err
+			return nil, nil, false, err
 		}
-		bins = append(bins, binary)
+		if strings.Contains(build.Skip, "{{") {
+			conditional = append(conditional, binary)
+		} else {
+			required = append(required, binary)
+		}
 	}
-	slices.Sort(bins)
-	return slices.Compact(bins), covered, nil
+	slices.Sort(required)
+	slices.Sort(conditional)
+	return slices.Compact(required), slices.Compact(conditional), covered, nil
 }
 
 func (build BuildHint) targetsLinux(arch, arm string) bool {
