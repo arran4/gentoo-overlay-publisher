@@ -186,7 +186,7 @@ func (c Checkout) Apply(ctx context.Context, policy config.Resolved, plan overla
 	defer root.Close()
 
 	for _, edit := range plan.Edits {
-		if !allowedEdit(policy, edit.Path) {
+		if !AllowedEdit(policy, edit.Path) {
 			return errors.New("change set includes an unrelated path")
 		}
 		present, err := inspectPath(root, edit.Path, false)
@@ -252,7 +252,8 @@ func writeStaged(dir, side, filename string, data []byte, mode fs.FileMode) erro
 	return os.WriteFile(full, data, mode)
 }
 
-func allowedEdit(policy config.Resolved, name string) bool {
+// AllowedEdit reports whether a path is in the selected package or its cache.
+func AllowedEdit(policy config.Resolved, name string) bool {
 	if !safeName(name) {
 		return false
 	}

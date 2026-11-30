@@ -11,10 +11,28 @@ GENTOO_OVERLAY_TOKEN="$OVERLAY_TOKEN" gentoo-overlay-publisher \
   --package app-text/header-bin --license MIT
 ```
 
-The CLI defaults to `publish`. It resolves the released artifacts, reads the base, computes a fresh plan, and opens a draft overlay PR on a review branch. An identical plan and existing publisher-owned PR returns a no-op. A branch with a different tree requires review before retrying. Configure `GENTOO_OVERLAY_TOKEN` with the destination repository's minimum write permissions. `GENTOO_SOURCE_TOKEN` is optional for authenticated GitHub API reads. Archive downloads use their public URLs.
+The CLI defaults to `publish`. It resolves the released artifacts, reads the base, computes a fresh plan, and opens a draft overlay PR on a review branch. An identical plan and existing publisher-owned PR returns a no-op. The publisher can fast-forward its existing proposal when the review branch is based on the current overlay base and its commits and paths match the selected package. A diverged base or manual changes require maintainer review. Configure `GENTOO_OVERLAY_TOKEN` with the destination repository's minimum write permissions. `GENTOO_SOURCE_TOKEN` is optional for authenticated GitHub API reads. Archive downloads use their public URLs.
 
 Use `plan --format json` for an inspection of the same changes. Use `plan --output FILE` to save a plan fingerprint and `apply --overlay-dir PATH --plan FILE` to require a matching fresh plan before local changes. Saved plans contain edit paths, release and configuration provenance, and a fingerprint. They carry neither edit bodies nor tokens. An ordinary invocation computes the plan internally.
 
 Use `--explain-config` for field provenance. `--goreleaser-config auto|none|PATH` selects source configuration. `--dist DIR` supplies local GoReleaser evidence when a workflow uses a custom dist directory. Automatic tag selection gives precedence to the release event, metadata, trusted tag environment and a unique checked-out tag. `--allow-latest` permits a warning-bearing stable fallback.
 
 Exit status `0` covers success, no-op, and help. Status `1` reports execution failure. Status `2` reports invalid command arguments.
+
+## Options
+
+| Flags | Purpose |
+| --- | --- |
+| `--repository`, `--package`, `--id`, `--license` | Select the overlay, Gentoo package, configuration entry and license. |
+| `--config`, `--goreleaser-config` | Choose publisher YAML and tagged GoReleaser configuration. |
+| `--release-repository`, `--tag`, `--source`, `--dist` | Select the producer, release and archive evidence. |
+| `--allow-latest`, `--allow-latest-prerelease` | Opt into a fallback lookup, with optional prerelease inclusion. |
+| `--base`, `--branch`, `--draft` | Set the PR base, separate review branch and draft preference. |
+| `--overlay-dir` | Read a local overlay for planning or apply to it locally. |
+| `--format`, `--output`, `--plan`, `--explain-config` | Select output format, save a plan fingerprint or show source provenance. |
+
+## Troubleshooting
+
+If a tag or archive is ambiguous, pass an explicit tag or select the archive IDs in [Gentoo configuration](configuration.md). A release-event or dist-based run must match the published release from the producer repository. A historical run can use `--source github-release` to consume only published assets.
+
+If the overlay base changes while publishing, retry to calculate a fresh plan. If an existing branch has human edits, outside-package changes or a different base, review the existing proposal before selecting a different review branch. For authentication failures, confirm the destination repository and the token's contents and pull request permissions before retrying.
