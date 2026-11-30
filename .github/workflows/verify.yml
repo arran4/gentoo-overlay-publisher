@@ -35,6 +35,9 @@ jobs:
         run: |
           go test -race ./...
           go vet ./...
+      - name: Build and run an external Go consumer
+        working-directory: .overlay-publisher
+        run: bash .github/scripts/go-api-smoke.sh
       - name: Render user documentation and check links
         working-directory: .overlay-publisher
         run: |
