@@ -138,28 +138,30 @@ func reconcileManifest(files map[string][]byte, directory string, layout layoutP
 		if record.Type != "DIST" || !component.MatchString(record.Name) || record.Size < 0 {
 			return fmt.Errorf("invalid incoming distfile record")
 		}
-		record.Hashes = maps.Clone(record.Hashes)
 		for algorithm, digest := range record.Hashes {
 			if !validDigest(algorithm, digest) {
 				return fmt.Errorf("invalid verified hash for incoming distfile")
 			}
-			record.Hashes[algorithm] = strings.ToLower(digest)
 		}
+		hashes := make(map[string]string, len(layout.hashes))
 		for _, algorithm := range layout.hashes {
-			if !validDigest(algorithm, record.Hashes[algorithm]) {
+			digest := record.Hashes[algorithm]
+			if !validDigest(algorithm, digest) {
 				return fmt.Errorf("missing or invalid verified %s digest for distfile %s", algorithm, record.Name)
 			}
+			hashes[algorithm] = strings.ToLower(digest)
 		}
 		if previous, exists := old[record.Name]; exists {
 			if !sameDistfile(previous, record) {
 				return fmt.Errorf("distfile %s collides with an existing DIST record; use a different distfile name", record.Name)
 			}
 			for algorithm, digest := range previous.Hashes {
-				if _, ok := record.Hashes[algorithm]; !ok {
-					record.Hashes[algorithm] = digest
+				if _, ok := hashes[algorithm]; !ok {
+					hashes[algorithm] = digest
 				}
 			}
 		}
+		record.Hashes = hashes
 		next.ReplaceDist(record)
 	}
 	for name := range old {
