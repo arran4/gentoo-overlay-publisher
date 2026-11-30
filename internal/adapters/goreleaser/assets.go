@@ -188,8 +188,8 @@ func fromIndex(identity release.Identity, options ArchiveOptions, assets map[str
 		result = append(result, input)
 	}
 
-	// If tagged hints independently identify the public archive selection, a
-	// partial index must not drop a published architecture or relabel its ID.
+	// When tagged hints independently identify the public archives, corroborate
+	// both the selection and the archive layout against the index.
 	// Matching local bytes remain the evidence for unsupported name templates.
 	published, err := fromPublished(identity, options, assets)
 	if err == nil {
@@ -205,19 +205,74 @@ func fromIndex(identity release.Identity, options ArchiveOptions, assets map[str
 			if local.arm != "" && expected.arm != "" && local.arm != expected.arm {
 				return nil, errors.New("dist ARM version conflicts with the published archive name")
 			}
+			spec := specs[local.id]
+			if expected.arm == "" && local.arm != "" {
+				// The asset name may omit GOARM even when binary or wrapper
+				// templates need it. Evaluate them using the matching index.
+				layout := ArchiveHint{}
+				if spec != nil {
+					layout = *spec
+				}
+				expected.arm = local.arm
+				covered, err := expected.applyTaggedLayout(identity, options.Config, layout)
+				if err != nil {
+					return nil, err
+				}
+				if !covered {
+					return nil, errors.New("dist ARM version conflicts with the tagged GoReleaser build targets")
+				}
+			}
 			if local.arm == "" {
 				local.arm = expected.arm
+			}
+			if spec != nil && strings.TrimSuffix(local.wrapped, "/") != strings.TrimSuffix(expected.wrapped, "/") {
+				return nil, errors.New("dist archive wrapper conflicts with the tagged GoReleaser configuration")
+			}
+			if len(expected.bins) > 0 {
+				strip := expected.stripBinaryDirectory != nil && *expected.stripBinaryDirectory
+				if len(local.bins) > 0 && !slices.Equal(normalizedBinaryPaths(local.bins, strip), normalizedBinaryPaths(expected.bins, strip)) {
+					return nil, errors.New("dist archive binaries conflict with the tagged GoReleaser configuration")
+				}
+				local.bins = expected.bins
+				local.stripBinaryDirectory = expected.stripBinaryDirectory
 			}
 		}
 	}
 	return result, nil
 }
 
-func fromPublished(identity release.Identity, options ArchiveOptions, assets map[string]Asset) ([]archiveInput, error) {
-	project := options.Config.ProjectName
-	if project == "" {
-		project = path.Base(identity.Repository)
+func (hints Hints) releaseProjectName(repository string) string {
+	if hints.ProjectName != "" {
+		return hints.ProjectName
 	}
+	return path.Base(repository)
+}
+
+func (input *archiveInput) applyTaggedLayout(identity release.Identity, hints Hints, spec ArchiveHint) (bool, error) {
+	project := hints.releaseProjectName(identity.Repository)
+	bins, covered, err := binaryHints(hints.Builds, spec, project, identity, input.arch, input.arm)
+	if err != nil || !covered {
+		return false, err
+	}
+	wrapped := spec.WrapInDirectory
+	switch wrapped {
+	case "true":
+		wrapped = strings.TrimSuffix(input.asset.Name, "."+input.format)
+	case "false":
+		wrapped = ""
+	default:
+		wrapped, err = archiveTemplate(wrapped, archiveTemplateValues(project, identity, input.arch, input.arm))
+		if err != nil {
+			return false, err
+		}
+	}
+	input.bins, input.wrapped = bins, wrapped
+	input.stripBinaryDirectory = &spec.StripBinaryDirectory
+	return true, nil
+}
+
+func fromPublished(identity release.Identity, options ArchiveOptions, assets map[string]Asset) ([]archiveInput, error) {
+	project := options.Config.releaseProjectName(identity.Repository)
 	if !archiveName.MatchString(project) {
 		return nil, errors.New("GoReleaser project_name must identify the published archive name")
 	}
@@ -248,25 +303,13 @@ func fromPublished(identity release.Identity, options ArchiveOptions, assets map
 				if !matched {
 					continue
 				}
-				bins, covered, err := binaryHints(options.Config.Builds, spec, project, identity, arch, arm)
+				input := archiveInput{asset: asset, id: spec.ID, arch: arch, arm: arm, format: format}
+				covered, err := input.applyTaggedLayout(identity, options.Config, spec)
 				if err != nil {
 					return nil, err
 				}
 				if covered {
-					wrapped := spec.WrapInDirectory
-					switch wrapped {
-					case "true":
-						wrapped = stem
-					case "false":
-						wrapped = ""
-					default:
-						wrapped, err = archiveTemplate(wrapped, archiveTemplateValues(project, identity, arch, arm))
-						if err != nil {
-							return nil, err
-						}
-					}
-					matches = append(matches, archiveInput{asset: asset, id: spec.ID, arch: arch, arm: arm,
-						format: format, bins: bins, wrapped: wrapped, stripBinaryDirectory: &spec.StripBinaryDirectory})
+					matches = append(matches, input)
 				}
 			}
 		}
