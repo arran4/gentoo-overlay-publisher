@@ -19,6 +19,7 @@ const (
 	metadataElementNode metadataNodeKind = iota
 	metadataTextNode
 	metadataCommentNode
+	metadataInstructionNode
 )
 
 type metadataNode struct {
@@ -27,71 +28,99 @@ type metadataNode struct {
 	attrs    []xml.Attr
 	text     string
 	children []*metadataNode
+	parsed   bool
+	// The decoder supplies lexical prefixes. Track the default namespace
+	// separately to tell which unprefixed elements are Gentoo fields.
+	namespace string
 }
 
 // Metadata is an ordered XML tree. Managed maintainer, USE, and upstream
 // fields are updated in place, while unknown elements, attributes, child
 // content, comments, and sibling ordering remain intact.
 type Metadata struct {
-	root *metadataNode
+	root     *metadataNode
+	prologue []byte
+	epilogue []byte
 }
 
 func NewMetadata() *Metadata {
-	return &Metadata{root: &metadataNode{kind: metadataElementNode, name: xml.Name{Local: "pkgmetadata"}}}
+	return &Metadata{
+		root:     newMetadataElement("pkgmetadata"),
+		prologue: []byte("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE pkgmetadata SYSTEM \"https://www.gentoo.org/dtd/metadata.dtd\">\n"),
+		epilogue: []byte("\n"),
+	}
 }
 
 func ParseMetadata(content []byte) (*Metadata, error) {
 	decoder := xml.NewDecoder(bytes.NewReader(content))
-	var root *metadataNode
+	var document Metadata
 	for {
-		token, err := decoder.Token()
+		offset := decoder.InputOffset()
+		token, err := decoder.RawToken()
 		if errors.Is(err, io.EOF) {
-			if root == nil {
+			if document.root == nil {
 				return nil, errors.New("metadata.xml has no root element")
 			}
-			return &Metadata{root: root}, nil
+			return &document, nil
 		}
 		if err != nil {
 			return nil, err
 		}
 		switch value := token.(type) {
 		case xml.StartElement:
-			if root != nil || value.Name.Local != "pkgmetadata" {
+			if document.root != nil || value.Name != (xml.Name{Local: "pkgmetadata"}) {
 				return nil, errors.New("metadata.xml must contain exactly one pkgmetadata element")
 			}
-			root, err = parseMetadataElement(decoder, value)
+			document.root, err = parseMetadataElement(decoder, value, "")
 			if err != nil {
 				return nil, err
 			}
+			if document.root.namespace != "" {
+				return nil, errors.New("metadata.xml must have an unqualified pkgmetadata root")
+			}
+			document.prologue = bytes.Clone(content[:offset])
+			document.epilogue = bytes.Clone(content[decoder.InputOffset():])
 		case xml.CharData:
 			if strings.TrimSpace(string(value)) != "" {
 				return nil, errors.New("metadata.xml contains data outside the root element")
 			}
+		case xml.EndElement:
+			return nil, errors.New("metadata.xml contains an end element outside the root")
 		}
 	}
 }
 
-func parseMetadataElement(decoder *xml.Decoder, start xml.StartElement) (*metadataNode, error) {
-	node := &metadataNode{kind: metadataElementNode, name: start.Name, attrs: slices.Clone(start.Attr)}
+func parseMetadataElement(decoder *xml.Decoder, start xml.StartElement, namespace string) (*metadataNode, error) {
+	for _, attr := range start.Attr {
+		if attr.Name == (xml.Name{Local: "xmlns"}) {
+			namespace = attr.Value
+		}
+	}
+	node := &metadataNode{kind: metadataElementNode, name: start.Name, attrs: slices.Clone(start.Attr), parsed: true, namespace: namespace}
 	for {
-		token, err := decoder.Token()
+		token, err := decoder.RawToken()
 		if err != nil {
 			return nil, err
 		}
 		switch value := token.(type) {
 		case xml.StartElement:
-			child, err := parseMetadataElement(decoder, value)
+			child, err := parseMetadataElement(decoder, value, namespace)
 			if err != nil {
 				return nil, err
 			}
 			node.children = append(node.children, child)
 		case xml.CharData:
-			if strings.TrimSpace(string(value)) != "" {
-				node.children = append(node.children, &metadataNode{kind: metadataTextNode, text: string(value)})
-			}
+			node.children = append(node.children, &metadataNode{kind: metadataTextNode, text: string(value)})
 		case xml.Comment:
 			node.children = append(node.children, &metadataNode{kind: metadataCommentNode, text: string(value)})
+		case xml.ProcInst:
+			node.children = append(node.children, &metadataNode{kind: metadataInstructionNode, name: xml.Name{Local: value.Target}, text: string(value.Inst)})
+		case xml.Directive:
+			return nil, errors.New("metadata.xml contains a directive inside pkgmetadata")
 		case xml.EndElement:
+			if value.Name != start.Name {
+				return nil, errors.New("metadata.xml contains mismatched elements")
+			}
 			return node, nil
 		}
 	}
@@ -114,7 +143,7 @@ func (m *Metadata) AddMaintainers(maintainers []config.Maintainer) error {
 		if node == nil {
 			node = newMetadataElement("maintainer", xml.Attr{Name: xml.Name{Local: "type"}, Value: typ})
 			node.children = append(node.children, metadataTextElement("email", maintainer.Email))
-			m.root.children = append(m.root.children, node)
+			m.root.appendElement(node)
 		} else {
 			node.setAttr("type", typ)
 		}
@@ -154,7 +183,7 @@ func (m *Metadata) AddUseFlags(flags []config.UseFlag) {
 	use := m.root.firstElement("use")
 	if use == nil {
 		use = newMetadataElement("use")
-		m.root.children = append(m.root.children, use)
+		m.root.appendElement(use)
 	}
 	configured := map[string]string{}
 	for _, flag := range flags {
@@ -171,7 +200,7 @@ func (m *Metadata) AddUseFlags(flags []config.UseFlag) {
 		flag := use.elementByAttr("flag", "name", name)
 		if flag == nil {
 			flag = newMetadataElement("flag", xml.Attr{Name: xml.Name{Local: "name"}, Value: name})
-			use.children = append(use.children, flag)
+			use.appendElement(flag)
 		}
 		flag.setText(configured[name])
 	}
@@ -189,7 +218,7 @@ func (m *Metadata) SetLongDescription(desc string) {
 		}
 	}
 	node := metadataTextElement("longdescription", desc)
-	m.root.children = append(m.root.children, node)
+	m.root.appendElement(node)
 }
 
 func normalizeRemoteID(rid config.RemoteID) (config.RemoteID, error) {
@@ -222,7 +251,7 @@ func (m *Metadata) SetUpstream(bugsTo, doc string, remoteIDs []config.RemoteID) 
 	upstream := m.root.firstElement("upstream")
 	if upstream == nil {
 		upstream = newMetadataElement("upstream")
-		m.root.children = append(m.root.children, upstream)
+		m.root.appendElement(upstream)
 	}
 	if bugsTo != "" {
 		upstream.setChildText("bugs-to", bugsTo)
@@ -238,14 +267,14 @@ func (m *Metadata) SetUpstream(bugsTo, doc string, remoteIDs []config.RemoteID) 
 		}
 		if !found {
 			child := metadataTextElement("doc", doc)
-			upstream.children = append(upstream.children, child)
+			upstream.appendElement(child)
 		}
 	}
 	for _, rid := range normalizedRIDs {
 		found := false
 		for _, child := range upstream.elements("remote-id") {
 			for _, attr := range child.attrs {
-				if attr.Name.Local == "type" && attr.Value == rid.Type && child.textContent() == rid.ID {
+				if attr.Name == (xml.Name{Local: "type"}) && attr.Value == rid.Type && child.textContent() == rid.ID {
 					found = true
 					break
 				}
@@ -255,7 +284,7 @@ func (m *Metadata) SetUpstream(bugsTo, doc string, remoteIDs []config.RemoteID) 
 		if !found {
 			child := metadataTextElement("remote-id", rid.ID)
 			child.setAttr("type", rid.Type)
-			upstream.children = append(upstream.children, child)
+			upstream.appendElement(child)
 		}
 	}
 	return nil
@@ -266,43 +295,83 @@ func (m *Metadata) Render() ([]byte, error) {
 		m = NewMetadata()
 	}
 	var body bytes.Buffer
+	body.Write(m.prologue)
 	encoder := xml.NewEncoder(&body)
-	encoder.Indent("", "\t")
-	if err := encodeMetadataNode(encoder, m.root); err != nil {
+	if err := encodeMetadataNode(encoder, &body, m.root, 0); err != nil {
 		return nil, err
 	}
 	if err := encoder.Flush(); err != nil {
 		return nil, err
 	}
-	header := []byte("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE pkgmetadata SYSTEM \"https://www.gentoo.org/dtd/metadata.dtd\">\n")
-	return append(header, append(body.Bytes(), '\n')...), nil
+	body.Write(m.epilogue)
+	return body.Bytes(), nil
 }
 
 func (m *Metadata) Marshal() ([]byte, error) { return m.Render() }
 
 func (m *Metadata) ensureRoot() {
 	if m.root == nil {
-		m.root = NewMetadata().root
+		*m = *NewMetadata()
 	}
 }
 
-func encodeMetadataNode(encoder *xml.Encoder, node *metadataNode) error {
+func encodeMetadataNode(encoder *xml.Encoder, output *bytes.Buffer, node *metadataNode, depth int) error {
 	switch node.kind {
 	case metadataTextNode:
+		if strings.Trim(node.text, " \t\n") == "" {
+			return writeMetadataWhitespace(encoder, output, node.text)
+		}
 		return encoder.EncodeToken(xml.CharData(node.text))
 	case metadataCommentNode:
 		return encoder.EncodeToken(xml.Comment(node.text))
+	case metadataInstructionNode:
+		return encoder.EncodeToken(xml.ProcInst{Target: node.name.Local, Inst: []byte(node.text)})
 	}
-	start := xml.StartElement{Name: node.name, Attr: slices.Clone(node.attrs)}
+	start := xml.StartElement{Name: encodedName(node.name), Attr: slices.Clone(node.attrs)}
+	for i := range start.Attr {
+		start.Attr[i].Name = encodedName(start.Attr[i].Name)
+	}
 	if err := encoder.EncodeToken(start); err != nil {
 		return err
 	}
+	// Only generated containers need indentation. Parsed character data
+	// already records the spacing, including spaces between inline tags.
+	indent := !node.parsed && len(node.children) > 0 && node.children[0].kind == metadataElementNode
 	for _, child := range node.children {
-		if err := encodeMetadataNode(encoder, child); err != nil {
+		if indent {
+			if err := writeMetadataWhitespace(encoder, output, "\n"+strings.Repeat("\t", depth+1)); err != nil {
+				return err
+			}
+		}
+		if err := encodeMetadataNode(encoder, output, child, depth+1); err != nil {
+			return err
+		}
+	}
+	if indent {
+		if err := writeMetadataWhitespace(encoder, output, "\n"+strings.Repeat("\t", depth)); err != nil {
 			return err
 		}
 	}
 	return encoder.EncodeToken(start.End())
+}
+
+func writeMetadataWhitespace(encoder *xml.Encoder, output *bytes.Buffer, whitespace string) error {
+	// The XML encoder escapes tabs in character data. Keep indentation and
+	// whitespace-only inline text in their ordinary XML spelling instead.
+	if err := encoder.Flush(); err != nil {
+		return err
+	}
+	output.WriteString(whitespace)
+	return nil
+}
+
+func encodedName(name xml.Name) xml.Name {
+	if name.Space != "" {
+		// RawToken uses Space for the prefix, whereas Encoder interprets it
+		// as a namespace URI. Write the qualified name with its original prefix.
+		return xml.Name{Local: name.Space + ":" + name.Local}
+	}
+	return name
 }
 
 func newMetadataElement(name string, attrs ...xml.Attr) *metadataNode {
@@ -317,7 +386,7 @@ func metadataTextElement(name, value string) *metadataNode {
 
 func (n *metadataNode) setAttr(name, value string) {
 	for i, attr := range n.attrs {
-		if attr.Name.Local == name {
+		if attr.Name == (xml.Name{Local: name}) {
 			n.attrs[i].Value = value
 			return
 		}
@@ -328,7 +397,7 @@ func (n *metadataNode) setAttr(name, value string) {
 func (n *metadataNode) elements(name string) []*metadataNode {
 	var result []*metadataNode
 	for _, child := range n.children {
-		if child.kind == metadataElementNode && child.name.Local == name {
+		if child.kind == metadataElementNode && child.namespace == "" && child.name == (xml.Name{Local: name}) {
 			result = append(result, child)
 		}
 	}
@@ -346,7 +415,7 @@ func (n *metadataNode) firstElement(name string) *metadataNode {
 func (n *metadataNode) elementByAttr(element, attr, value string) *metadataNode {
 	for _, child := range n.elements(element) {
 		for _, candidate := range child.attrs {
-			if candidate.Name.Local == attr && candidate.Value == value {
+			if candidate.Name == (xml.Name{Local: attr}) && candidate.Value == value {
 				return child
 			}
 		}
@@ -376,9 +445,26 @@ func (n *metadataNode) setChildText(name, value string) {
 	child := n.firstElement(name)
 	if child == nil {
 		child = newMetadataElement(name)
-		n.children = append(n.children, child)
+		n.appendElement(child)
 	}
 	child.setText(value)
+}
+
+func (n *metadataNode) appendElement(child *metadataNode) {
+	last := len(n.children) - 1
+	if last >= 0 && isIndentation(n.children[last]) {
+		spacing := n.children[last].text + "\t"
+		if last >= 2 && isIndentation(n.children[last-2]) {
+			spacing = n.children[last-2].text
+		}
+		n.children = slices.Insert(n.children, last, &metadataNode{kind: metadataTextNode, text: spacing}, child)
+		return
+	}
+	n.children = append(n.children, child)
+}
+
+func isIndentation(node *metadataNode) bool {
+	return node.kind == metadataTextNode && strings.TrimSpace(node.text) == "" && strings.Contains(node.text, "\n")
 }
 
 func (n *metadataNode) setText(value string) {
