@@ -118,19 +118,23 @@ func Plan(policy config.Resolved, snapshot Snapshot, candidate Candidate) (Chang
 	}
 	newName := policy.PackageName() + "-" + selected.String() + ".ebuild"
 	ebuildPath := path.Join(directory, newName)
-	if !bytes.Equal(working[ebuildPath], candidate.Ebuild) &&
-		bytes.Equal(semanticEbuild(working[ebuildPath]), semanticEbuild(candidate.Ebuild)) &&
+	cachePath := cachePrefix + selected.String()
+	previousEbuild := working[ebuildPath]
+	if !bytes.Equal(previousEbuild, candidate.Ebuild) &&
+		bytes.Equal(semanticEbuild(previousEbuild), semanticEbuild(candidate.Ebuild)) &&
 		equalAux(directory, snapshot.Files, candidate.Auxiliary) {
 		// Preserve original bytes and matching cache when the only change is the generator header.
-		candidate.Ebuild = working[ebuildPath]
-		candidate.MetaCache = working[cachePrefix+selected.String()]
+		candidate.Ebuild = previousEbuild
+		candidate.MetaCache = working[cachePath]
 	}
 	working[ebuildPath] = candidate.Ebuild
 	for name, contents := range candidate.Auxiliary {
 		working[path.Join(directory, "files", name)] = contents
 	}
 	if policy.MetaCache && layout.cache && len(candidate.MetaCache) > 0 {
-		working[cachePrefix+selected.String()] = candidate.MetaCache
+		working[cachePath] = candidate.MetaCache
+	} else if !bytes.Equal(previousEbuild, candidate.Ebuild) {
+		delete(working, cachePath)
 	}
 
 	existing[newName] = selected
@@ -140,9 +144,7 @@ func Plan(policy config.Resolved, snapshot Snapshot, candidate Candidate) (Chang
 	}
 	for _, name := range deleted {
 		delete(working, path.Join(directory, name))
-		if policy.MetaCache && layout.cache {
-			delete(working, cachePrefix+existing[name].String())
-		}
+		delete(working, cachePrefix+existing[name].String())
 	}
 	if err := reconcileMetadata(working, path.Join(directory, "metadata.xml"), policy.MetadataPolicy); err != nil {
 		return ChangeSet{}, err
