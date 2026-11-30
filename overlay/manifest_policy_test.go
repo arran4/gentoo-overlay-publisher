@@ -68,3 +68,41 @@ func TestOverlayManifestRequiredHashForRetainedDistfile(t *testing.T) {
 	require.Contains(t, digests, "DIST foo-2.0.tar.gz 4 SHA512 ")
 	require.NotContains(t, digests, "DIST foo-1.0.tar.gz ")
 }
+
+func TestOverlayDistfileHashSelectionPreservesMatchingExistingDigests(t *testing.T) {
+	policy := preferences()
+	policy.ManifestHashes = nil
+	candidate := releaseCandidate(t, "1.0")
+	record, err := manifest.NewManifestHasher([]string{"BLAKE2B", "SHA512", "SHA256"}).
+		HashReader("DIST", candidate.Distfiles[0].Name, 4, strings.NewReader("data"))
+	require.NoError(t, err)
+	candidate.Distfiles = []manifest.ManifestRecord{record}
+	snapshot := Snapshot{Revision: "base", Complete: true, Files: map[string][]byte{
+		"metadata/layout.conf": []byte("thin-manifests = true\nmanifest-hashes = BLAKE2B SHA512\n"),
+	}}
+	plan, err := Plan(policy, snapshot, candidate)
+	require.NoError(t, err)
+	files := applySnapshot(snapshot, plan).Files
+	got, err := manifest.ParseManifest(files[dir+"/Manifest"])
+	require.NoError(t, err)
+	require.Equal(t, map[string]string{
+		"BLAKE2B": record.Hashes["BLAKE2B"],
+		"SHA512":  record.Hashes["SHA512"],
+	}, got.Records()[0].Hashes)
+	require.Len(t, candidate.Distfiles[0].Hashes, 3)
+
+	// Keep preexisting digests, including algorithms outside the selected list.
+	existing := &manifest.Manifest{}
+	existing.ReplaceDist(record)
+	snapshot.Files = files
+	snapshot.Files[dir+"/Manifest"] = existing.Render()
+	plan, err = Plan(policy, snapshot, candidate)
+	require.NoError(t, err)
+	require.Empty(t, plan.Edits)
+
+	// Every available overlap remains evidence of a collision, including SHA256.
+	record.Hashes["SHA256"] = strings.Repeat("1", 64)
+	plan, err = Plan(policy, snapshot, candidate)
+	require.ErrorContains(t, err, "collides with an existing DIST record")
+	require.Empty(t, plan.Edits)
+}
