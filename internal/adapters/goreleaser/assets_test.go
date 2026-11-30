@@ -6,6 +6,7 @@ import (
 	"compress/gzip"
 	"context"
 	"crypto/sha256"
+	"crypto/sha512"
 	"debug/elf"
 	"encoding/binary"
 	"encoding/hex"
@@ -20,6 +21,7 @@ import (
 	"testing/fstest"
 
 	"github.com/arran4/gentoo-overlay-publisher/release"
+	"golang.org/x/crypto/blake2b"
 )
 
 type assetsStub map[string][]byte
@@ -432,6 +434,81 @@ func TestResolveArchivesMatchesArtifactIndexAndChecksums(t *testing.T) {
 	source["checksums.txt"] = checksum
 	if _, err := ResolveArchives(t.Context(), source, selected, options); err != nil {
 		t.Fatalf("published checksum fallback failed: %v", err)
+	}
+}
+
+func TestResolveArchivesVerifiesTaggedChecksumAssets(t *testing.T) {
+	for _, tc := range []struct {
+		name, filename, wantErr string
+		config                  ChecksumHint
+		verifiedGitHubDigest    bool
+		wrongChecksum           bool
+		badChecksumAssetDigest  bool
+		otherChecksums          bool
+	}{
+		{name: "custom SHA512 checksum list", filename: "project-v1.2.3-integrity.txt", config: ChecksumHint{Algorithm: "sha512", NameTemplate: "{{ .ProjectName }}-{{ .Tag }}-integrity.txt"}},
+		{name: "default split BLAKE2b sidecar", filename: "project_1.2.3_linux_amd64.tar.gz.blake2b", config: ChecksumHint{Algorithm: "blake2b", Split: true}},
+		{name: "custom split filename", filename: "project_1.2.3_linux_amd64.tar.gz.sha256.txt", config: ChecksumHint{Split: true, NameTemplate: "{{ .ArtifactName }}.{{ .Algorithm }}.txt"}},
+		{name: "standard name among other lists", filename: "project_1.2.3_checksums.txt", otherChecksums: true},
+		{name: "wrong published SHA512 digest", filename: "sums.txt", config: ChecksumHint{Algorithm: "sha512", NameTemplate: "sums.txt"}, wrongChecksum: true, wantErr: "verified release SHA512 digest"},
+		{name: "invalid checksum asset digest", filename: "checksums.txt", badChecksumAssetDigest: true, wantErr: "checksum file digest does not match"},
+		{name: "missing explicitly named checksum", filename: "checksums.txt", config: ChecksumHint{NameTemplate: "other.txt"}, wantErr: "release has no verified checksum file"},
+		{name: "unsupported algorithm", config: ChecksumHint{Algorithm: "sha1"}, wantErr: "unsupported GoReleaser checksum algorithm"},
+		{name: "GitHub digest with checksums disabled", config: ChecksumHint{Disable: true}, verifiedGitHubDigest: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			selected, asset, data := archiveFixture(t)
+			if !tc.verifiedGitHubDigest {
+				selected.Assets[0].Digest = ""
+			}
+			source := assetsStub{asset.Name: data}
+			if tc.filename != "" {
+				checksumInput := data
+				if tc.wrongChecksum {
+					checksumInput = []byte("different archive")
+				}
+				var digest []byte
+				switch tc.config.Algorithm {
+				case "sha512":
+					sum := sha512.Sum512(checksumInput)
+					digest = sum[:]
+				case "blake2b":
+					sum := blake2b.Sum512(checksumInput)
+					digest = sum[:]
+				default:
+					sum := sha256.Sum256(checksumInput)
+					digest = sum[:]
+				}
+				contents := hex.EncodeToString(digest)
+				if !tc.config.Split {
+					contents += "  " + asset.Name + "\n"
+				}
+				checksumAsset := assetFromBytes(tc.filename, []byte(contents))
+				if tc.badChecksumAssetDigest {
+					checksumAsset.Digest = "sha256:" + strings.Repeat("0", 64)
+				}
+				selected.Assets = append(selected.Assets, checksumAsset)
+				source[tc.filename] = []byte(contents)
+			}
+			if tc.otherChecksums {
+				other := assetFromBytes("other_checksums.txt", []byte("different checksum list"))
+				selected.Assets = append(selected.Assets, other)
+			}
+			options := ArchiveOptions{Config: Hints{Checksum: tc.config}}
+			got, err := ResolveArchives(t.Context(), source, selected, options)
+			if tc.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+					t.Fatalf("got %v, want %s", err, tc.wantErr)
+				}
+				return
+			}
+			if err != nil || len(got.Archives) != 1 {
+				t.Fatalf("archives = %+v, error = %v", got.Archives, err)
+			}
+			if got.Archives[0].Hashes["SHA256"] != strings.TrimPrefix(asset.Digest, "sha256:") {
+				t.Fatal("archive SHA256 does not match the checked bytes")
+			}
+		})
 	}
 }
 

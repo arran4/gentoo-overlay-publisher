@@ -51,6 +51,7 @@ type archiveInput struct {
 	format               string
 	wrapped              string
 	bins                 []string
+	checksum             publishedChecksum
 	stripBinaryDirectory *bool // nil when the archive's tagged policy is unavailable
 	indexed              *indexedArchive
 }
@@ -84,7 +85,7 @@ func ResolveArchives(ctx context.Context, reader AssetReader, selected SelectedR
 		return release.Release{}, err
 	}
 	result := release.Release{Identity: selected.Identity}
-	var checksums map[string]string
+	checksums := releaseChecksums{identity: selected.Identity, hints: options.Config, assets: assets}
 	seen := make(map[[2]string]bool)
 	ids := make(map[string]bool)
 	slices.SortFunc(inputs, func(a, b archiveInput) int { return strings.Compare(a.asset.Name, b.asset.Name) })
@@ -98,15 +99,9 @@ func ResolveArchives(ctx context.Context, reader AssetReader, selected SelectedR
 			return release.Release{}, errors.New("invalid public release download URL")
 		}
 		if input.asset.Digest == "" {
-			if checksums == nil {
-				checksums, err = releaseChecksums(ctx, reader, selected.Identity, assets)
-				if err != nil {
-					return release.Release{}, err
-				}
-			}
-			input.asset.Digest = checksums[input.asset.Name]
-			if input.asset.Digest == "" {
-				return release.Release{}, errors.New("published checksum asset does not cover the selected archive")
+			input.checksum, err = checksums.forArchive(ctx, reader, input.asset.Name)
+			if err != nil {
+				return release.Release{}, err
 			}
 		}
 		data, err := reader.DownloadReleaseAsset(ctx, selected.Identity, input.asset)
