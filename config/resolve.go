@@ -110,7 +110,7 @@ func sameEntry(current, earlier GentooOverlay) bool {
 	if current.ID != "" && earlier.ID != "" && current.ID == earlier.ID {
 		return true
 	}
-	if current.ID == "default" && earlier.ID == "" && current.Name == "" {
+	if current.ID == "default" && earlier.ID == "" {
 		return true
 	}
 	if current.Name == "" || earlier.Name == "" || current.PackageName() != earlier.PackageName() ||
