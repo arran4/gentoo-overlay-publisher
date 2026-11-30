@@ -42,7 +42,7 @@ inputs:
     description: Set a draft overlay PR explicitly; defaults to true through the publisher policy
 outputs:
   changed:
-    description: True if the publisher created an overlay pull request
+    description: True if the publisher created or updated the overlay proposal
     value: ${{ steps.publish.outputs.changed }}
   pull-request-url:
     description: URL of the created or matching overlay pull request
