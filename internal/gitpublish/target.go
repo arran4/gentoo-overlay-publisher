@@ -30,12 +30,13 @@ var repoRE = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.-]*/[A-Za-z0-9_][A-Za-
 var oidRE = regexp.MustCompile(`^[a-fA-F0-9]{40}$`)
 
 type Target struct {
-	Checkout    localoverlay.Checkout
-	fork        string
-	baseRepo    string
-	baseRef     string
-	headDefault string
-	token       string
+	Checkout     localoverlay.Checkout
+	fork         string
+	baseRepo     string
+	baseRef      string
+	headDefault  string
+	token        string
+	apiTransport http.RoundTripper
 }
 
 func Open(ctx context.Context, cfg config.Resolved, explicitBase, token string) (*Target, error) {
@@ -216,11 +217,57 @@ type pullRef struct {
 }
 
 func (t Target) matchesPull(pr pull, branch, marker, expectedHead string) bool {
+	return pr.State == "open" && t.ownsPull(pr, branch, marker, expectedHead)
+}
+
+func (t Target) ownsPull(pr pull, branch, marker, expectedHead string) bool {
 	wantURL := "https://github.com/" + t.baseRepo + "/pull/" + strconv.Itoa(pr.Number)
-	return pr.Number > 0 && strings.EqualFold(wantURL, pr.URL) && pr.State == "open" &&
+	return pr.Number > 0 && strings.EqualFold(wantURL, pr.URL) &&
 		hasMarker(pr.Body, marker) && strings.EqualFold(pr.Head.Repo.FullName, t.fork) && pr.Head.Ref == branch &&
 		strings.EqualFold(pr.Base.Repo.FullName, t.baseRepo) && pr.Base.Ref == t.baseRef &&
 		oidRE.MatchString(pr.Head.SHA) && (expectedHead == "" || pr.Head.SHA == expectedHead)
+}
+
+// findReview distinguishes a closed proposal from a branch whose initial PR
+// creation failed. An open, verified PR takes precedence over closed history.
+func (t Target) findReview(ctx context.Context, branch, marker string) (*pull, error) {
+	owner, _, _ := strings.Cut(t.fork, "/")
+	const pageSize = 30
+	query := url.Values{
+		"state": {"all"}, "head": {owner + ":" + branch}, "base": {t.baseRef},
+		"per_page": {strconv.Itoa(pageSize)}, "sort": {"created"}, "direction": {"desc"},
+	}
+	endpoint := "repos/" + t.baseRepo + "/pulls"
+	var open, closed *pull
+	for page := 1; ; page++ {
+		query.Set("page", strconv.Itoa(page))
+		var results []pull
+		if err := t.api(ctx, "GET", endpoint+"?"+query.Encode(), nil, &results); err != nil {
+			return nil, err
+		}
+		for _, pr := range results {
+			switch pr.State {
+			case "open":
+				if open != nil || !t.matchesPull(pr, branch, marker, "") {
+					return nil, errors.New("the matching overlay pull request has unverified ownership")
+				}
+				open = &pr
+			case "closed":
+				if closed == nil && t.ownsPull(pr, branch, marker, "") {
+					closed = &pr
+				}
+			default:
+				return nil, errors.New("GitHub returned an unexpected overlay pull request state")
+			}
+		}
+		if len(results) < pageSize {
+			break
+		}
+	}
+	if open != nil {
+		return open, nil
+	}
+	return closed, nil
 }
 
 func (t Target) pullRequestFields(branch, title, body string, draft bool) map[string]any {
@@ -257,6 +304,15 @@ func (t Target) Publish(ctx context.Context, policy config.Resolved, plan overla
 		return "", "", errors.New("publication requires a separate review branch outside the overlay base and default branches")
 	}
 
+	markerKey := "Gentoo-Overlay-Publisher: " + policy.Category + "/" + policy.PackageName() + " " + identity.Repository + " " + identity.Tag
+	prMarker := "<!-- " + markerKey + " -->"
+	prior, err := t.findReview(ctx, branch, prMarker)
+	if err != nil {
+		return "", "", err
+	}
+	if prior != nil && prior.State == "closed" {
+		return prior.URL, "skipped", nil
+	}
 	if err := t.ensureBase(ctx); err != nil {
 		return "", "", err
 	}
@@ -264,18 +320,6 @@ func (t Target) Publish(ctx context.Context, policy config.Resolved, plan overla
 		return "", "", err
 	}
 
-	owner, _, _ := strings.Cut(t.fork, "/")
-	query := url.Values{"state": {"open"}, "head": {owner + ":" + branch}, "base": {t.baseRef}}
-	endpoint := "repos/" + t.baseRepo + "/pulls"
-	var prior []pull
-	if err := t.api(ctx, "GET", endpoint+"?"+query.Encode(), nil, &prior); err != nil {
-		return "", "", err
-	}
-	markerKey := "Gentoo-Overlay-Publisher: " + policy.Category + "/" + policy.PackageName() + " " + identity.Repository + " " + identity.Tag
-	prMarker := "<!-- " + markerKey + " -->"
-	if len(prior) > 1 || len(prior) == 1 && !t.matchesPull(prior[0], branch, prMarker, "") {
-		return "", "", errors.New("the matching overlay pull request has unverified ownership")
-	}
 	dir := t.Checkout.Directory
 	names := []string{"add", "--"}
 	for _, edit := range plan.Edits {
@@ -304,11 +348,11 @@ func (t Target) Publish(ctx context.Context, policy config.Resolved, plan overla
 		if treeErr != nil || messageErr != nil || !hasMarker(message, markerKey) {
 			return "", "", errors.New("existing publication branch has unverified ownership")
 		}
-		if len(prior) == 1 && prior[0].Head.SHA != remoteHead {
+		if prior != nil && prior.Head.SHA != remoteHead {
 			return "", "", errors.New("existing overlay pull request moved while publication was checked")
 		}
 		if existingTree == proposedTree {
-			if len(prior) == 1 {
+			if prior != nil {
 				if err := t.ensureBase(ctx); err != nil {
 					return "", "", err
 				}
@@ -316,10 +360,10 @@ func (t Target) Publish(ctx context.Context, policy config.Resolved, plan overla
 				if err != nil || current != remoteHead {
 					return "", "", errors.New("publication branch changed while checking for a no-op")
 				}
-				return prior[0].URL, "noop", nil
+				return prior.URL, "noop", nil
 			}
 		} else {
-			if len(prior) != 1 {
+			if prior == nil {
 				return "", "", errors.New("changing a publication branch requires an existing publisher-owned pull request")
 			}
 			if _, err := git(ctx, dir, t.token, "fetch", "--quiet", "--no-tags", "--unshallow", forkURL, remoteHead); err != nil {
@@ -330,7 +374,7 @@ func (t Target) Publish(ctx context.Context, policy config.Resolved, plan overla
 			}
 			parent = remoteHead
 		}
-	} else if len(prior) != 0 {
+	} else if prior != nil {
 		return "", "", errors.New("overlay pull request head is missing; inspect the existing PR")
 	}
 
@@ -344,28 +388,55 @@ func (t Target) Publish(ctx context.Context, policy config.Resolved, plan overla
 			return "", "", err
 		}
 		expectedHead = commit
-		if len(prior) == 1 {
+		if prior != nil {
 			if err := t.ensureBase(ctx); err != nil {
 				return "", "", err
 			}
-			return prior[0].URL, "published", nil
+			return prior.URL, "published", nil
 		}
-	}
-	if err := t.ensureBase(ctx); err != nil {
-		return "", "", err
 	}
 	body := prMarker + "\n\nPublished upstream release " + identity.URL + "\n\nResolved tag " + identity.Tag +
 		" from " + identity.Source + ". Gentoo version " + plan.Version + "."
 	draft := policy.Repository.PullRequest.Draft == nil || *policy.Repository.PullRequest.Draft
+	// Refresh PR history before creating a proposal. A concurrent publisher
+	// may have opened a PR, and it may already have been closed by a reviewer.
+	now, err := t.findReview(ctx, branch, prMarker)
+	if err != nil {
+		return "", "", err
+	}
+	if now != nil {
+		if now.State == "closed" {
+			return now.URL, "skipped", nil
+		}
+		if t.matchesPull(*now, branch, prMarker, expectedHead) {
+			if expectedHead == remoteHead {
+				return now.URL, "noop", nil
+			}
+			return now.URL, "published", nil
+		}
+		return "", "", errors.New("overlay pull request head changed while preparing publication")
+	}
+	if err := t.ensureBase(ctx); err != nil {
+		return "", "", err
+	}
+	current, err := t.branchTip(ctx, forkURL, headRef)
+	if err != nil || current != expectedHead {
+		return "", "", errors.New("publication branch changed while preparing the overlay pull request")
+	}
+
 	var pr pull
 	title := "Update " + policy.Category + "/" + policy.PackageName() + " to " + plan.Version
+	endpoint := "repos/" + t.baseRepo + "/pulls"
 	err = t.api(ctx, "POST", endpoint, t.pullRequestFields(branch, title, body, draft), &pr)
 	if err != nil {
-		// A retry may have to recover after transient errors or concurrent calls.
-		var now []pull
-		if readErr := t.api(ctx, "GET", endpoint+"?"+query.Encode(), nil, &now); readErr == nil &&
-			len(now) == 1 && t.matchesPull(now[0], branch, prMarker, expectedHead) {
-			return now[0].URL, "published", nil
+		now, readErr := t.findReview(ctx, branch, prMarker)
+		if readErr == nil && now != nil {
+			if now.State == "closed" {
+				return now.URL, "skipped", nil
+			}
+			if t.matchesPull(*now, branch, prMarker, expectedHead) {
+				return now.URL, "published", nil
+			}
 		}
 		return "", "", errors.New("overlay branch exists but pull request creation was not confirmed; rerun to recover")
 	}
@@ -490,7 +561,7 @@ func (t Target) api(ctx context.Context, method, endpoint string, payload, resul
 	if t.token != "" {
 		req.Header.Set("Authorization", "Bearer "+t.token)
 	}
-	client := http.Client{Timeout: 35 * time.Second, CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
+	client := http.Client{Transport: t.apiTransport, Timeout: 35 * time.Second, CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
 		return http.ErrUseLastResponse
 	}}
 	resp, err := client.Do(req)
