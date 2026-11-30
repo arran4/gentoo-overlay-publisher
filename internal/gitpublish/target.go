@@ -227,20 +227,25 @@ func (t Target) matchesPull(pr pull, branch, marker, expectedHead string) bool {
 }
 
 func (t Target) ownsPull(pr pull, branch, marker, expectedHead string) bool {
+	return t.ownsReviewIdentity(pr, branch, marker) && pr.Base.Ref == t.baseRef &&
+		(expectedHead == "" || pr.Head.SHA == expectedHead)
+}
+
+func (t Target) ownsReviewIdentity(pr pull, branch, marker string) bool {
 	wantURL := "https://github.com/" + t.baseRepo + "/pull/" + strconv.Itoa(pr.Number)
 	return pr.Number > 0 && strings.EqualFold(wantURL, pr.URL) &&
 		hasMarker(pr.Body, marker) && strings.EqualFold(pr.Head.Repo.FullName, t.fork) && pr.Head.Ref == branch &&
-		strings.EqualFold(pr.Base.Repo.FullName, t.baseRepo) && pr.Base.Ref == t.baseRef &&
-		oidRE.MatchString(pr.Head.SHA) && (expectedHead == "" || pr.Head.SHA == expectedHead)
+		strings.EqualFold(pr.Base.Repo.FullName, t.baseRepo) && pr.Base.Ref != "" && oidRE.MatchString(pr.Head.SHA)
 }
 
 // findReview distinguishes a closed proposal from a branch whose initial PR
-// creation failed. An open, verified PR takes precedence over closed history.
+// creation failed. Search by head across bases so retargeted PRs remain visible.
+// An open, verified PR takes precedence over closed history.
 func (t Target) findReview(ctx context.Context, branch, marker string) (*pull, error) {
 	owner, _, _ := strings.Cut(t.fork, "/")
 	const pageSize = 30
 	query := url.Values{
-		"state": {"all"}, "head": {owner + ":" + branch}, "base": {t.baseRef},
+		"state": {"all"}, "head": {owner + ":" + branch},
 		"per_page": {strconv.Itoa(pageSize)}, "sort": {"created"}, "direction": {"desc"},
 	}
 	endpoint := "repos/" + t.baseRepo + "/pulls"
@@ -255,11 +260,11 @@ func (t Target) findReview(ctx context.Context, branch, marker string) (*pull, e
 			switch pr.State {
 			case "open":
 				if open != nil || !t.matchesPull(pr, branch, marker, "") {
-					return nil, errors.New("the matching overlay pull request has unverified ownership")
+					return nil, errors.New("the matching overlay pull request has unverified ownership or a different base")
 				}
 				open = &pr
 			case "closed":
-				if closed == nil && t.ownsPull(pr, branch, marker, "") {
+				if closed == nil && t.ownsReviewIdentity(pr, branch, marker) {
 					closed = &pr
 				}
 			default:
