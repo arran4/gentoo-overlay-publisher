@@ -13,7 +13,7 @@ concurrency:
 jobs:
   publish:
     if: github.repository == 'arran4/gentoo-overlay-publisher' && github.ref == 'refs/heads/main'
-    name: Verify PR creation from dist and historical no-op
+    name: Verify PR creation from dist and both no-op reruns
     environment: overlay-smoke
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -89,7 +89,26 @@ jobs:
           branch: ${{ steps.target.outputs.branch }}
           draft: 'true'
           token: ${{ secrets.SMOKE_OVERLAY_TOKEN }}
-      - name: Verify the new PR, historical no-op and unchanged refs
+      - name: Repeat with a release event fixture and no dist or tag
+        id: event
+        shell: bash
+        working-directory: .overlay-publisher
+        env:
+          PUBLISHER_OVERLAY: ${{ env.SMOKE_OVERLAY }}
+          PUBLISHER_PACKAGE: app-text/header-bin
+          PUBLISHER_LICENSE: MIT
+          PUBLISHER_BRANCH: ${{ steps.target.outputs.branch }}
+          PUBLISHER_DRAFT: 'true'
+          GENTOO_OVERLAY_TOKEN: ${{ secrets.SMOKE_OVERLAY_TOKEN }}
+          GENTOO_SOURCE_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          executable="$(mktemp "$RUNNER_TEMP/gentoo-overlay-publisher.XXXXXX")"
+          trap 'rm -f -- "$executable"' EXIT
+          env -u GENTOO_OVERLAY_TOKEN -u GENTOO_SOURCE_TOKEN \
+            go build -trimpath -o "$executable" ./cmd/gentoo-overlay-publisher
+          PUBLISHER_EXECUTABLE="$executable" bash .github/scripts/header-release-event-fixture.sh
+      - name: Verify the new PR, both no-ops and unchanged refs
         shell: bash
         env:
           EXPECTED_BASE: ${{ steps.target.outputs.base }}
@@ -106,6 +125,12 @@ jobs:
           GH_TOKEN: ${{ secrets.SMOKE_OVERLAY_TOKEN }}
           REPEAT_STATUS: ${{ steps.repeat.outputs.status }}
           REPEAT_CHANGED: ${{ steps.repeat.outputs.changed }}
+          EVENT_PR: ${{ steps.event.outputs.pull-request-url }}
+          EVENT_BRANCH: ${{ steps.event.outputs.branch }}
+          EVENT_TAG: ${{ steps.event.outputs.resolved-tag }}
+          EVENT_TAG_SOURCE: ${{ steps.event.outputs.tag-source }}
+          EVENT_STATUS: ${{ steps.event.outputs.status }}
+          EVENT_CHANGED: ${{ steps.event.outputs.changed }}
         run: |
           set -euo pipefail
           [[ "$FIRST_NUMBER" =~ ^[1-9][0-9]*$ && "$FIRST_PR" == "https://github.com/$SMOKE_OVERLAY/pull/$FIRST_NUMBER" ]]
@@ -113,6 +138,9 @@ jobs:
           [[ "$FIRST_TAG" == v0.0.6 && "$FIRST_TAG_SOURCE" == "GoReleaser metadata" ]]
           [[ "$REPEAT_TAG" == "$FIRST_TAG" && "$REPEAT_TAG_SOURCE" == explicit ]]
           [[ "$REPEAT_STATUS" == noop && "$REPEAT_CHANGED" == false ]]
+          [[ "$EVENT_PR" == "$FIRST_PR" && "$EVENT_BRANCH" == "$EXPECTED_BRANCH" ]]
+          [[ "$EVENT_TAG" == "$FIRST_TAG" && "$EVENT_TAG_SOURCE" == "release event" ]]
+          [[ "$EVENT_STATUS" == noop && "$EVENT_CHANGED" == false ]]
           remote="https://github.com/$SMOKE_OVERLAY.git"
           tip="$(git ls-remote --exit-code --refs "$remote" "refs/heads/$EXPECTED_BRANCH" | cut -f1)"
           test "$tip" = "$EXPECTED_REVIEW"
@@ -134,5 +162,5 @@ jobs:
               > /dev/null
           base="$(git ls-remote --exit-code --refs "$remote" refs/heads/main | cut -f1)"
           test "$base" = "$EXPECTED_BASE"
-          printf 'Created draft PR %s at %s and verified historical no-op. Default branch stayed at %s.\n' \
+          printf 'Created draft PR %s at %s and verified historical and release-event no-ops. Default branch stayed at %s.\n' \
             "$FIRST_PR" "$tip" "$base" | tee -a "$GITHUB_STEP_SUMMARY"
