@@ -1,0 +1,32 @@
+name: Verify publisher
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+      - forest/smoke-8
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: Go regression tests and Gentoo smoke
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - name: Go tests and vet
+        run: |
+          go test -race ./...
+          go vet ./...
+      - name: Verify public release, overlay changes and Portage install
+        env:
+          GENTOO_SOURCE_TOKEN: ${{ github.token }}
+        run: bash .github/scripts/portage-smoke.sh

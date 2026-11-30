@@ -1,0 +1,67 @@
+name: Trusted overlay publication smoke
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: trusted-overlay-publication-smoke
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: github.repository == 'arran4/gentoo-overlay-publisher' && github.ref == 'refs/heads/main'
+    name: Publish twice to the dedicated smoke overlay
+    environment: overlay-smoke
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Read the smoke overlay base
+        id: base
+        shell: bash
+        run: |
+          set -euo pipefail
+          base="$(git ls-remote https://github.com/arran4/gentoo-overlay-publisher-smoke-overlay.git refs/heads/main | cut -f1)"
+          test -n "$base"
+          printf 'sha=%s\n' "$base" >> "$GITHUB_OUTPUT"
+      - name: Propose the overlay update
+        id: first
+        uses: ./
+        with:
+          source-repository: arran4/header
+          tag: v0.0.6
+          overlay-repository: arran4/gentoo-overlay-publisher-smoke-overlay
+          package: app-text/header-bin
+          license: MIT
+          token: ${{ secrets.SMOKE_OVERLAY_TOKEN }}
+      - name: Repeat the same request
+        id: repeat
+        uses: ./
+        with:
+          source-repository: arran4/header
+          tag: v0.0.6
+          overlay-repository: arran4/gentoo-overlay-publisher-smoke-overlay
+          package: app-text/header-bin
+          license: MIT
+          token: ${{ secrets.SMOKE_OVERLAY_TOKEN }}
+      - name: Confirm ownership, no-op and unchanged base
+        shell: bash
+        env:
+          EXPECTED_BASE: ${{ steps.base.outputs.sha }}
+          FIRST_PR: ${{ steps.first.outputs.pull-request-url }}
+          REPEAT_PR: ${{ steps.repeat.outputs.pull-request-url }}
+          REPEAT_STATUS: ${{ steps.repeat.outputs.status }}
+          REPEAT_CHANGED: ${{ steps.repeat.outputs.changed }}
+        run: |
+          set -euo pipefail
+          [[ "$FIRST_PR" =~ ^https://github\.com/arran4/gentoo-overlay-publisher-smoke-overlay/pull/[0-9]+$ ]]
+          [[ "$FIRST_PR" == "$REPEAT_PR" ]]
+          [[ "$REPEAT_STATUS" == noop && "$REPEAT_CHANGED" == false ]]
+          base="$(git ls-remote https://github.com/arran4/gentoo-overlay-publisher-smoke-overlay.git refs/heads/main | cut -f1)"
+          test "$base" = "$EXPECTED_BASE"
+          printf 'Reviewed overlay branch and repeated no-op at %s\n' "$FIRST_PR"
