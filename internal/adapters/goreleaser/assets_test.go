@@ -45,20 +45,25 @@ func archiveBytes(t *testing.T, name string, machine elf.Machine) []byte {
 	return archiveWithMembers(t, name, machine, "README.md")
 }
 
-func archiveWithMembers(t *testing.T, name string, machine elf.Machine, readme string) []byte {
+func archiveWithMembers(t *testing.T, name string, machine elf.Machine, readme string, otherExecutables ...string) []byte {
 	t.Helper()
 	var data bytes.Buffer
 	gz := gzip.NewWriter(&data)
 	tw := tar.NewWriter(gz)
 	executable := elfHeader(machine)
-	for _, item := range []struct {
+	type member struct {
 		name string
 		mode int64
 		body []byte
-	}{
+	}
+	members := []member{
 		{name, 0o755, executable},
 		{readme, 0o644, []byte("project documentation")},
-	} {
+	}
+	for _, other := range otherExecutables {
+		members = append(members, member{other, 0o755, executable})
+	}
+	for _, item := range members {
 		if err := tw.WriteHeader(&tar.Header{Name: item.name, Size: int64(len(item.body)), Mode: item.mode}); err != nil {
 			t.Fatal(err)
 		}
@@ -73,6 +78,71 @@ func archiveWithMembers(t *testing.T, name string, machine elf.Machine, readme s
 		t.Fatal(err)
 	}
 	return data.Bytes()
+}
+
+func TestResolveArchivesUsesGoReleaserBinaryLayout(t *testing.T) {
+	const binaryName = "bin/project"
+	const archiveID = "cli"
+	for _, tc := range []struct {
+		name, member, extra string
+		strip, indexOnly    bool
+		wantErr             string
+	}{
+		{name: "strip selects the archive root", member: "project", extra: binaryName, strip: true},
+		{name: "preserve uses the original directory", member: binaryName, extra: "project"},
+		{name: "strip requires the archive root", member: binaryName, strip: true, wantErr: "configured executable is missing"},
+		{name: "preserve requires the original directory", member: "project", wantErr: "configured executable is missing"},
+		{name: "index alone can verify a preserved member", member: binaryName, indexOnly: true},
+		{name: "index alone can verify a stripped member", member: "project", extra: "examples/project", indexOnly: true},
+		{name: "index alone cannot distinguish real and stripped paths", member: "project", extra: binaryName, indexOnly: true, wantErr: "matches both the original and stripped paths"},
+		{name: "index alone cannot use an unrelated directory", member: "examples/project", indexOnly: true, wantErr: "configured executable is missing"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var other []string
+			if tc.extra != "" {
+				other = []string{"release/" + tc.extra}
+			}
+			data := archiveWithMembers(t, "release/"+tc.member, elf.EM_X86_64, "release/README.md", other...)
+			asset := assetFromBytes("project_1.2.3_linux_amd64.tar.gz", data)
+			selected := SelectedRelease{Identity: release.Identity{Repository: repo, Tag: tag, Version: stableVersion}, Assets: []Asset{asset}}
+			index := indexedArchive{Name: asset.Name, Path: "dist/" + asset.Name, GOOS: "linux", GOARCH: "amd64", Type: "Archive"}
+			index.Extra.ID, index.Extra.Wrapped = archiveID, "release"
+			index.Extra.Bins = []string{binaryName} // GoReleaser records the name before stripping.
+			indexData, err := json.Marshal([]indexedArchive{index})
+			if err != nil {
+				t.Fatal(err)
+			}
+			options := ArchiveOptions{IDs: []string{archiveID}, Dist: fstest.MapFS{asset.Name: {Data: data}}, ArtifactIndex: indexData}
+			sources := []string{"dist"}
+			if !tc.indexOnly {
+				options.Config.Builds = []BuildHint{{Binary: binaryName}}
+				options.Config.Archives = []ArchiveHint{
+					{ID: archiveID, WrapInDirectory: "release", StripBinaryDirectory: tc.strip},
+					{ID: "other", WrapInDirectory: "release", StripBinaryDirectory: !tc.strip},
+				}
+				sources = append(sources, "published")
+			}
+			for _, source := range sources {
+				t.Run(source, func(t *testing.T) {
+					selected := selected
+					selected.UseDist = source == "dist"
+					got, err := ResolveArchives(t.Context(), assetsStub{asset.Name: data}, selected, options)
+					if tc.wantErr != "" {
+						if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+							t.Fatalf("got %v, want %s", err, tc.wantErr)
+						}
+						return
+					}
+					if err != nil || len(got.Archives) != 1 {
+						t.Fatalf("archives = %+v, error = %v", got.Archives, err)
+					}
+					if got := got.Archives[0].Binaries; !slices.Equal(got, []string{tc.member}) {
+						t.Fatalf("binaries = %q, want %q", got, tc.member)
+					}
+				})
+			}
+		})
+	}
 }
 
 func TestResolveArchivesHandlesGoReleaserWrappers(t *testing.T) {
