@@ -118,6 +118,70 @@ func TestMetadataPreservesExistingUseDescriptionMarkup(t *testing.T) {
 	require.Contains(t, string(output), "\n    <flag name=\"new\">New USE flag</flag>\n  </use>")
 }
 
+func TestMetadataUseUpdatesPreserveTranslatedAndRestrictedDescriptions(t *testing.T) {
+	for _, tc := range []struct {
+		name, initial, expected string
+	}{
+		{name: "existing English block", initial: `<use lang="en"><flag name="feature" restrict="&lt;app-misc/demo-2">Older release</flag><flag name="feature">Old general description</flag></use>`,
+			expected: `<use lang="en"><flag name="feature" restrict="&lt;app-misc/demo-2">Older release</flag><flag name="feature">New general description</flag></use>`},
+		{name: "only a restricted English description", initial: `<use><flag name="feature" restrict="&lt;app-misc/demo-2">Older release</flag></use>`,
+			expected: `<use><flag name="feature" restrict="&lt;app-misc/demo-2">Older release</flag><flag name="feature">New general description</flag></use>`},
+		{name: "only translated descriptions", expected: `<flag name="feature">New general description</flag>`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const french = `<use lang="fr"><flag name="feature">Description française</flag></use>`
+			const german = `<use xml:lang="de"><flag name="feature">Deutsche Beschreibung</flag></use>`
+			doc, err := ParseMetadata([]byte("<pkgmetadata>" + french + german + tc.initial + "</pkgmetadata>"))
+			require.NoError(t, err)
+			flags := []config.UseFlag{{Flag: "+feature", Description: "New general description"}}
+			doc.AddUseFlags(flags)
+			out, err := doc.Render()
+			require.NoError(t, err)
+			require.Contains(t, string(out), french)
+			require.Contains(t, string(out), german)
+			require.Contains(t, string(out), tc.expected)
+			if tc.initial == "" {
+				require.Contains(t, string(out), "<use>")
+			}
+			require.Equal(t, 1, strings.Count(string(out), "New general description"))
+
+			doc, err = ParseMetadata(out)
+			require.NoError(t, err)
+			doc.AddUseFlags(flags)
+			rerun, err := doc.Render()
+			require.NoError(t, err)
+			require.Equal(t, out, rerun)
+		})
+	}
+}
+
+func TestMetadataMaintainerUpdatesPreserveRestrictedEntriesAndAreAtomic(t *testing.T) {
+	const restricted = `<maintainer restrict="&lt;app-misc/demo-2" type="person"><email>team@example.org</email><name>Earlier maintainer</name></maintainer>`
+	const general = `<maintainer type="person"><email>team@example.org</email><name>General maintainer</name></maintainer>`
+	for _, initial := range []string{"", general} {
+		doc, err := ParseMetadata([]byte("<pkgmetadata>" + restricted + initial + "</pkgmetadata>"))
+		require.NoError(t, err)
+		maintainers := []config.Maintainer{{Email: "team@example.org", Name: "New maintainer name", Type: "project"}}
+		require.NoError(t, doc.AddMaintainers(maintainers))
+		out, err := doc.Render()
+		require.NoError(t, err)
+		require.Contains(t, string(out), restricted)
+		require.Contains(t, string(out), `<maintainer type="project">`)
+		require.Equal(t, 1, strings.Count(string(out), `<name>New maintainer name</name>`))
+		require.Equal(t, 2, strings.Count(string(out), `<email>team@example.org</email>`))
+		require.NotContains(t, string(out), "General maintainer")
+
+		err = doc.AddMaintainers([]config.Maintainer{
+			{Email: "team@example.org", Name: "Should not be committed"},
+			{Email: "invalid@example.org", Type: "invalid"},
+		})
+		require.Error(t, err)
+		after, err := doc.Render()
+		require.NoError(t, err)
+		require.Equal(t, out, after)
+	}
+}
+
 func TestMetadataAddsMaintainerWithoutDiscardingExistingChildren(t *testing.T) {
 	metadata, err := ParseMetadata([]byte(`<pkgmetadata><maintainer custom="x"><email>a@example.com</email><unknown>keep</unknown></maintainer></pkgmetadata>`))
 	require.NoError(t, err)
