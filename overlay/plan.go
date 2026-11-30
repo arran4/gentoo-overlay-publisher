@@ -279,7 +279,8 @@ func reconcileMetadata(files map[string][]byte, name string, cfg config.Metadata
 	return nil
 }
 
-var filesDirRef = regexp.MustCompile(`\$\{?FILESDIR\}?["']?([^\s"']*)`)
+var filesDirRef = regexp.MustCompile(`\$\{?FILESDIR\}?(\S*)`)
+var commandBreak = regexp.MustCompile(`;|&&|\|\||\||\(|\{|\)|\}`)
 
 // checkRetainedAuxiliary refuses to change an existing shared auxiliary file
 // when a retained ebuild may install or patch with it. Package auxiliary files
@@ -309,23 +310,60 @@ func checkRetainedAuxiliary(directory string, files, incoming map[string][]byte,
 	return nil
 }
 
+// ebuildAuxiliaryUse is a deliberately conservative text check, not a shell
+// parser. It reports "uses" when a path reference overlaps aux, and the
+// "cannot verify" reason when independence cannot be established: sourced or
+// inherited code, eval, indirect or computed paths, globs, expansions and
+// any reference to the ebuild's own directory.
 func ebuildAuxiliaryUse(body, aux string) string {
 	const unknown = "cannot verify that it does not use"
+	body = strings.ReplaceAll(body, "\\\n", " ")
 	for _, line := range strings.Split(body, "\n") {
-		fields := strings.Fields(line)
-		if len(fields) > 0 && (fields[0] == "inherit" || fields[0] == "source" || fields[0] == ".") {
+		line = strings.TrimSpace(line)
+		if strings.HasPrefix(line, "#") {
+			continue
+		}
+		if strings.Contains(line, "eval") && slicesContainsField(strings.Fields(line), "eval") {
 			return unknown
 		}
+		for _, command := range commandBreak.Split(line, -1) {
+			fields := strings.Fields(command)
+			if len(fields) > 0 && (fields[0] == "inherit" || fields[0] == "source" || fields[0] == "." ||
+				fields[0] == "eval" || fields[0] == "export" && len(fields) > 1 && strings.Contains(command, "FILESDIR")) {
+				return unknown
+			}
+		}
 	}
+	if strings.Contains(body, "EBUILD") || strings.Contains(body, "/files") || strings.Contains(body, "files/") ||
+		strings.Contains(body, "${!") {
+		return unknown
+	}
+	result := ""
 	for _, m := range filesDirRef.FindAllStringSubmatch(body, -1) {
-		ref := strings.TrimPrefix(m[1], "/")
-		if i := strings.IndexAny(ref, "$`"); i >= 0 {
-			if strings.HasPrefix(aux, ref[:i]) {
+		ref := strings.NewReplacer(`"`, "", "'", "").Replace(m[1])
+		if i := strings.IndexAny(ref, ";|&)<>"); i >= 0 {
+			ref = ref[:i]
+		}
+		if ref != "" && !strings.HasPrefix(ref, "/") || strings.Contains(ref, "..") {
+			return unknown
+		}
+		ref = strings.TrimPrefix(ref, "/")
+		if i := strings.IndexAny(ref, "$`*?[{\\~"); i >= 0 {
+			if strings.HasPrefix(aux, ref[:i]) || strings.HasPrefix(ref[:i], aux) {
 				return unknown
 			}
 		} else if ref == "" || ref == aux || strings.HasPrefix(aux, strings.TrimSuffix(ref, "/")+"/") {
-			return "uses"
+			result = "uses"
 		}
 	}
-	return ""
+	return result
+}
+
+func slicesContainsField(fields []string, want string) bool {
+	for _, f := range fields {
+		if f == want {
+			return true
+		}
+	}
+	return false
 }
