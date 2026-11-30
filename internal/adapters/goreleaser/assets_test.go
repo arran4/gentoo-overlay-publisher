@@ -191,3 +191,67 @@ func TestPublishedHeaderFixture(t *testing.T) {
 		t.Logf("Verified %s (%s), %d bytes, %d members", archive.Name, archive.GOARCH, archive.Size, len(archive.Members))
 	}
 }
+
+func TestDistIndexCorroboratesThePublishedArchiveSelection(t *testing.T) {
+	selected, amd64, amd64Bytes := archiveFixture(t)
+	arm64Bytes := archiveBytes(t, "project", elf.EM_AARCH64)
+	arm64 := assetFromBytes("project_1.2.3_linux_arm64.tar.gz", arm64Bytes)
+	selected.Assets = append(selected.Assets, arm64)
+	selected.UseDist = true
+	source := assetsStub{amd64.Name: amd64Bytes, arm64.Name: arm64Bytes}
+
+	indexEntry := func(asset Asset, arch, id string) indexedArchive {
+		record := indexedArchive{
+			Name: asset.Name, Path: "dist/" + asset.Name, GOOS: "linux", GOARCH: arch, Type: "Archive",
+		}
+		record.Extra.ID = id
+		record.Extra.Bins = []string{"project"}
+		return record
+	}
+	first := indexEntry(amd64, "amd64", "default")
+	second := indexEntry(arm64, "arm64", "default")
+	options := ArchiveOptions{
+		Config: Hints{ProjectName: "project", Archives: []ArchiveHint{{ID: "default"}}},
+		Dist:   fstest.MapFS{amd64.Name: {Data: amd64Bytes}, arm64.Name: {Data: arm64Bytes}},
+	}
+	for _, tc := range []struct {
+		name  string
+		index []indexedArchive
+		want  string
+	}{
+		{"matching", []indexedArchive{first, second}, ""},
+		{"incomplete", []indexedArchive{first}, "omits a selected published Linux archive"},
+		{"mismatched architecture", []indexedArchive{first, indexEntry(arm64, "amd64", "default")}, "mapping conflicts"},
+		{"mismatched ID", []indexedArchive{first, indexEntry(arm64, "arm64", "other")}, "mapping conflicts"},
+		{"duplicate asset", []indexedArchive{first, second, second}, "more than once"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			runOptions := options
+			var err error
+			runOptions.ArtifactIndex, err = json.Marshal(tc.index)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := ResolveArchives(t.Context(), source, selected, runOptions)
+			if tc.want == "" {
+				if err != nil || len(got.Archives) != 2 {
+					t.Fatalf("got %d archives, err = %v", len(got.Archives), err)
+				}
+			} else if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("got error %v, want %q", err, tc.want)
+			}
+		})
+	}
+
+	// Tagged names may require GoReleaser-specific template evaluation. In
+	// that case the index and byte-for-byte release corroboration still work.
+	options.Config.Archives[0].NameTemplate = "{{ .Env.ARCHIVE_NAME }}"
+	var err error
+	options.ArtifactIndex, err = json.Marshal([]indexedArchive{first, second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := ResolveArchives(t.Context(), source, selected, options); err != nil || len(got.Archives) != 2 {
+		t.Fatalf("matching dist fallback = %d archives, err = %v", len(got.Archives), err)
+	}
+}

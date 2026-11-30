@@ -71,7 +71,7 @@ func ResolveArchives(ctx context.Context, reader AssetReader, selected SelectedR
 	var inputs []archiveInput
 	var err error
 	if selected.UseDist {
-		inputs, err = fromIndex(options, assets)
+		inputs, err = fromIndex(selected.Identity, options, assets)
 	} else {
 		inputs, err = fromPublished(selected.Identity, options, assets)
 	}
@@ -132,7 +132,7 @@ func ResolveArchives(ctx context.Context, reader AssetReader, selected SelectedR
 
 var archiveName = regexp.MustCompile(`^[a-zA-Z0-9_][a-zA-Z0-9_.+-]*$`)
 
-func fromIndex(options ArchiveOptions, assets map[string]Asset) ([]archiveInput, error) {
+func fromIndex(identity release.Identity, options ArchiveOptions, assets map[string]Asset) ([]archiveInput, error) {
 	if options.Dist == nil || len(options.ArtifactIndex) == 0 {
 		return nil, errors.New("matching dist metadata requires readable artifacts.json and local archives")
 	}
@@ -141,6 +141,7 @@ func fromIndex(options ArchiveOptions, assets map[string]Asset) ([]archiveInput,
 		return nil, errors.New("invalid GoReleaser artifact index")
 	}
 	var result []archiveInput
+	byName := make(map[string]archiveInput)
 	for _, item := range index {
 		if item.Type != "Archive" || item.GOOS != "linux" {
 			continue
@@ -156,8 +157,29 @@ func fromIndex(options ArchiveOptions, assets map[string]Asset) ([]archiveInput,
 		if !ok || !archiveName.MatchString(item.Name) || format == "" || !validGoArch(item.GOARCH) {
 			return nil, errors.New("dist archive does not match a supported published Linux release asset")
 		}
-		result = append(result, archiveInput{asset: asset, id: item.Extra.ID, arch: item.GOARCH,
-			format: format, wrapped: item.Extra.Wrapped, bins: item.Extra.Bins, indexed: &item})
+		if _, duplicate := byName[item.Name]; duplicate {
+			return nil, errors.New("dist artifact index lists a selected archive more than once")
+		}
+		input := archiveInput{asset: asset, id: item.Extra.ID, arch: item.GOARCH,
+			format: format, wrapped: item.Extra.Wrapped, bins: item.Extra.Bins, indexed: &item}
+		result = append(result, input)
+		byName[item.Name] = input
+	}
+
+	// If tagged hints independently identify the public archive selection, a
+	// partial index must not drop a published architecture or relabel its ID.
+	// Matching local bytes remain the evidence for unsupported name templates.
+	published, err := fromPublished(identity, options, assets)
+	if err == nil {
+		for _, expected := range published {
+			local, found := byName[expected.asset.Name]
+			if !found {
+				return nil, errors.New("dist artifact index omits a selected published Linux archive; verify it came from the selected release")
+			}
+			if local.arch != expected.arch || len(options.Config.Archives) > 0 && local.id != expected.id {
+				return nil, errors.New("dist archive mapping conflicts with the tagged GoReleaser configuration")
+			}
+		}
 	}
 	return result, nil
 }
