@@ -63,7 +63,18 @@ jobs:
           license: MIT
           config: ${{ runner.temp }}/action-smoke.yaml
           token: ${{ github.token }}
-      - name: Verify Action release discovery and skipped publication
+      - name: Run the composite Action for a historical tag with newer dist files
+        id: historical_smoke
+        uses: ./.overlay-publisher
+        with:
+          source-repository: arran4/header
+          overlay-repository: arran4/gentoo-overlay-publisher-smoke-overlay
+          package: app-text/header-bin
+          license: MIT
+          config: ${{ runner.temp }}/action-smoke.yaml
+          tag: v0.0.5
+          token: ${{ github.token }}
+      - name: Verify Action discovery, historical isolation and skipped publication
         shell: bash
         env:
           STATUS: ${{ steps.action_smoke.outputs.status }}
@@ -75,6 +86,14 @@ jobs:
           VERSION: ${{ steps.action_smoke.outputs.resolved-version }}
           TAG_SOURCE: ${{ steps.action_smoke.outputs.tag-source }}
           WARNINGS: ${{ steps.action_smoke.outputs.warnings }}
+          HISTORICAL_STATUS: ${{ steps.historical_smoke.outputs.status }}
+          HISTORICAL_CHANGED: ${{ steps.historical_smoke.outputs.changed }}
+          HISTORICAL_PR_URL: ${{ steps.historical_smoke.outputs.pull-request-url }}
+          HISTORICAL_BRANCH: ${{ steps.historical_smoke.outputs.branch }}
+          HISTORICAL_TAG: ${{ steps.historical_smoke.outputs.resolved-tag }}
+          HISTORICAL_VERSION: ${{ steps.historical_smoke.outputs.resolved-version }}
+          HISTORICAL_SOURCE: ${{ steps.historical_smoke.outputs.tag-source }}
+          HISTORICAL_WARNINGS: ${{ steps.historical_smoke.outputs.warnings }}
         run: |
           set -euo pipefail
           [[ "$STATUS" == skipped && "$CHANGED" == false && -z "$PR_URL" && -z "$BRANCH" ]]
@@ -82,6 +101,11 @@ jobs:
           [[ "$TAG_SOURCE" == 'GoReleaser metadata' ]]
           jq -e 'index("skip_upload policy permits planning without publication") != null' <<< "$WARNINGS" >/dev/null
           printf '%s\n' 'The composite Action selected the release from GoReleaser metadata and skipped publication.'
+          [[ "$HISTORICAL_STATUS" == skipped && "$HISTORICAL_CHANGED" == false && -z "$HISTORICAL_PR_URL" && -z "$HISTORICAL_BRANCH" ]]
+          [[ "$HISTORICAL_TAG" == v0.0.5 && "$HISTORICAL_VERSION" == 0.0.5 && "$HISTORICAL_SOURCE" == explicit ]]
+          jq -e 'index("ignored unrelated GoReleaser dist data for the explicitly selected release") != null' \
+            <<< "$HISTORICAL_WARNINGS" >/dev/null
+          printf '%s\n' 'The historical Action call selected v0.0.5 and ignored the v0.0.6 dist files.'
       - name: Verify public release, overlay changes and Portage install
         working-directory: .overlay-publisher
         env:

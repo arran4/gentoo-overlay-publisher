@@ -49,6 +49,17 @@ jobs:
           package: app-text/header-bin
           license: MIT
           token: ${{ secrets.SMOKE_OVERLAY_TOKEN }}
+      - name: Read the published review branch
+        id: review
+        shell: bash
+        env:
+          REVIEW_BRANCH: ${{ steps.first.outputs.branch }}
+        run: |
+          set -euo pipefail
+          test -n "$REVIEW_BRANCH"
+          sha="$(git ls-remote --exit-code https://github.com/arran4/gentoo-overlay-publisher-smoke-overlay.git "refs/heads/$REVIEW_BRANCH" | cut -f1)"
+          test -n "$sha"
+          printf 'sha=%s\n' "$sha" >> "$GITHUB_OUTPUT"
       - name: Repeat with an explicit historical tag
         id: repeat
         uses: ./.overlay-publisher
@@ -64,6 +75,7 @@ jobs:
         shell: bash
         env:
           EXPECTED_BASE: ${{ steps.base.outputs.sha }}
+          EXPECTED_REVIEW: ${{ steps.review.outputs.sha }}
           FIRST_PR: ${{ steps.first.outputs.pull-request-url }}
           FIRST_NUMBER: ${{ steps.first.outputs.pull-request-number }}
           FIRST_BRANCH: ${{ steps.first.outputs.branch }}
@@ -86,7 +98,7 @@ jobs:
           [[ "$REPEAT_STATUS" == noop && "$REPEAT_CHANGED" == false ]]
           overlay=arran4/gentoo-overlay-publisher-smoke-overlay
           branch="$(git ls-remote "https://github.com/$overlay.git" "refs/heads/$FIRST_BRANCH" | cut -f1)"
-          test -n "$branch"
+          test "$branch" = "$EXPECTED_REVIEW"
           gh api "repos/$overlay/pulls/$FIRST_NUMBER" |
             jq -e --arg overlay "$overlay" --arg branch "$FIRST_BRANCH" --arg sha "$branch" \
               '.state == "open" and .head.repo.full_name == $overlay and .head.ref == $branch and
