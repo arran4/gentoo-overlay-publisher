@@ -14,9 +14,10 @@ import (
 )
 
 type layoutPolicy struct {
-	hashes []string
-	thin   bool
-	cache  bool
+	hashes   []string
+	required []string
+	thin     bool
+	cache    bool
 }
 
 func parseLayout(content []byte, preferences config.ReconcilePolicy) (layoutPolicy, error) {
@@ -32,6 +33,8 @@ func parseLayout(content []byte, preferences config.ReconcilePolicy) (layoutPoli
 		switch key {
 		case "manifest-hashes":
 			layout.hashes = strings.Fields(value)
+		case "manifest-required-hashes":
+			layout.required = strings.Fields(value)
 		case "thin-manifests":
 			switch value {
 			case "true":
@@ -52,25 +55,62 @@ func parseLayout(content []byte, preferences config.ReconcilePolicy) (layoutPoli
 		}
 		seen[key] = true
 	}
-	if len(preferences.ManifestHashes) > 0 {
-		layout.hashes = preferences.ManifestHashes
-	}
 	if preferences.ThinManifests != nil {
 		layout.thin = *preferences.ThinManifests
 	}
-	layout.hashes = slices.Clone(layout.hashes)
+	switch {
+	case seen["manifest-hashes"] && !seen["manifest-required-hashes"]:
+		layout.required = layout.hashes
+	case !seen["manifest-hashes"] && len(layout.required) > 0:
+		layout.hashes = layout.required
+	}
+
+	var err error
+	layout.hashes, err = normalizeManifestHashes(layout.hashes)
+	if err != nil {
+		return layoutPolicy{}, err
+	}
+	layout.required, err = normalizeManifestHashes(layout.required)
+	if err != nil {
+		return layoutPolicy{}, err
+	}
+	if err := requireManifestHashes(layout.hashes, layout.required, "metadata/layout.conf"); err != nil {
+		return layoutPolicy{}, err
+	}
+	if len(preferences.ManifestHashes) > 0 {
+		layout.hashes, err = normalizeManifestHashes(preferences.ManifestHashes)
+		if err != nil {
+			return layoutPolicy{}, err
+		}
+		if err := requireManifestHashes(layout.hashes, layout.required, "manifest_hashes"); err != nil {
+			return layoutPolicy{}, err
+		}
+	}
 	if len(layout.hashes) == 0 {
 		return layoutPolicy{}, fmt.Errorf("overlay layout requires at least one Manifest hash")
 	}
-	for i, hash := range layout.hashes {
-		layout.hashes[i] = strings.ToUpper(hash)
-		if digestSize(layout.hashes[i]) == 0 {
-			return layoutPolicy{}, fmt.Errorf("unsupported manifest hash algorithm")
+	return layout, nil
+}
+
+func normalizeManifestHashes(hashes []string) ([]string, error) {
+	hashes = slices.Clone(hashes)
+	for i, hash := range hashes {
+		hashes[i] = strings.ToUpper(hash)
+		if digestSize(hashes[i]) == 0 {
+			return nil, fmt.Errorf("unsupported manifest hash algorithm")
 		}
 	}
-	slices.Sort(layout.hashes)
-	layout.hashes = slices.Compact(layout.hashes)
-	return layout, nil
+	slices.Sort(hashes)
+	return slices.Compact(hashes), nil
+}
+
+func requireManifestHashes(hashes, required []string, field string) error {
+	for _, algorithm := range required {
+		if !slices.Contains(hashes, algorithm) {
+			return fmt.Errorf("%s omits required Manifest hash %s", field, algorithm)
+		}
+	}
+	return nil
 }
 
 func reconcileManifest(files map[string][]byte, directory string, layout layoutPolicy, incoming []manifest.ManifestRecord, deleted []string, owners map[string][]string, newEbuild string) error {
@@ -135,6 +175,18 @@ func reconcileManifest(files map[string][]byte, directory string, layout layoutP
 		}
 		if prune {
 			next.RemoveDist(name)
+		}
+	}
+	if len(layout.required) > 0 {
+		for _, record := range next.Records() {
+			if record.Type != "DIST" {
+				continue
+			}
+			for _, algorithm := range layout.required {
+				if !validDigest(algorithm, record.Hashes[algorithm]) {
+					return fmt.Errorf("retained distfile %s lacks a valid required %s digest", record.Name, algorithm)
+				}
+			}
 		}
 	}
 	if !layout.thin {
