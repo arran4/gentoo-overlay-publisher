@@ -39,13 +39,8 @@ func inspectArchive(input archiveInput, data []byte) (release.Archive, error) {
 
 	members := make(map[string]bool)
 	elfMembers := make(map[string]string)
-	paths := make(map[string]bool)
+	paths := make(map[string]bool) // true for regular files, false for directories
 	wrapped := strings.TrimSuffix(input.wrapped, "/")
-	if wrapped == "true" {
-		wrapped = strings.TrimSuffix(input.asset.Name, "."+input.format)
-	} else if wrapped == "false" {
-		wrapped = ""
-	}
 	if wrapped != "" && !validMember(wrapped) {
 		return release.Archive{}, errors.New("unsafe archive directory wrapper")
 	}
@@ -62,10 +57,10 @@ func inspectArchive(input archiveInput, data []byte) (release.Archive, error) {
 			return errors.New("archive exceeds unpacked size or member limit")
 		}
 		total += size
-		if paths[name] {
+		if _, exists := paths[name]; exists {
 			return errors.New("archive has duplicate member paths")
 		}
-		paths[name] = true
+		paths[name] = regular
 		if directory {
 			return nil
 		}
@@ -97,18 +92,15 @@ func inspectArchive(input archiveInput, data []byte) (release.Archive, error) {
 	}
 	for name := range paths {
 		for parent := path.Dir(name); parent != "."; parent = path.Dir(parent) {
-			relative := parent
-			if wrapped != "" {
-				relative = strings.TrimPrefix(parent, wrapped+"/")
-			}
-			if members[relative] {
+			if paths[parent] {
 				return release.Archive{}, errors.New("archive places a child below a regular file")
 			}
 		}
 	}
 	if input.indexed != nil {
 		for _, file := range input.indexed.Extra.Files {
-			if !members[strings.TrimPrefix(file, "./")] && !paths[path.Join(wrapped, file)] {
+			_, exists := paths[path.Join(wrapped, file)]
+			if !exists {
 				return release.Archive{}, errors.New("dist artifact files do not match published archive members")
 			}
 		}
