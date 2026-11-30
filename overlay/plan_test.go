@@ -113,6 +113,78 @@ func TestPlanAllowsFilesWithSharedNamePrefixes(t *testing.T) {
 	require.Empty(t, rerun.Edits)
 }
 
+func TestAuxiliaryUpdatesPreserveRetainedEbuildInputs(t *testing.T) {
+	const older = dir + "/foo-bin-1.0.ebuild"
+	const auxiliary = dir + "/files/units/config"
+	for _, tc := range []struct {
+		name, command, incoming, wantError string
+		prune                              bool
+	}{
+		{"retained literal reference", `newins "${FILESDIR}/units/config" renamed`, "units/config", "uses auxiliary file", false},
+		{"retained directory reference", `doins -r "$FILESDIR"/units`, "units/config", "uses auxiliary file", false},
+		{"retained dynamic reference", `doins "${FILESDIR}/units/${MY_CONFIG}"`, "units/config", "cannot verify", false},
+		{"retained custom install", `source special-install.sh`, "units/config", "cannot verify", false},
+		{"retained eclass", "inherit example\n", "units/config", "cannot verify", false},
+		{"retained glob", `doins "${FILESDIR}"/units/*`, "units/config", "auxiliary file", false},
+		{"retained partial glob", `doins "${FILESDIR}/units/conf"*`, "units/config", "auxiliary file", false},
+		{"retained brace expansion", `doins "${FILESDIR}"/units/{config,other}`, "units/config", "auxiliary file", false},
+		{"retained dotdot path", `doins "${FILESDIR}/units/../units/config"`, "units/config", "auxiliary file", false},
+		{"retained indirect directory", "d=\"${FILESDIR}\"\n  doins \"${d}/units/config\"", "units/config", "auxiliary file", false},
+		{"retained parameter expansion", `doins "${FILESDIR%/}/units/config"`, "units/config", "auxiliary file", false},
+		{"retained ebuild directory", `doins "${EBUILD%/*}/files/units/config"`, "units/config", "auxiliary file", false},
+		{"retained sourced shell", `. "${FILESDIR}/install.sh"`, "units/config", "auxiliary file", false},
+		{"retained eval", `eval "${CMD}"`, "units/config", "auxiliary file", false},
+		{"retained command chain", `einfo ok && source helper.sh`, "units/config", "auxiliary file", false},
+		{"retained continued line", "doins \\\n    \"${FILESDIR}/units/config\"", "units/config", "auxiliary file", false},
+		{"unrelated glob", `doins "${FILESDIR}"/other/*`, "units/config", "", false},
+		{"unrelated partial glob", `doins "${FILESDIR}/units/other"*`, "units/config", "", false},
+		{"commented reference", "# source helper.sh", "units/config", "", false},
+		{"unrelated static reference", `doins "${FILESDIR}/other/config"`, "units/config", "", false},
+		{"release-specific auxiliary path", `doins "${FILESDIR}/units/config"`, "units/config-2.0", "", false},
+		{"owning ebuild pruned", `doins "${FILESDIR}/units/config"`, "units/config", "", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			policy := preferences()
+			if tc.prune {
+				policy.KeepVersions = 1
+				policy.VersionRetentionStrategy = config.VersionRetentionStrategyKeepLatest
+			}
+			oldContents := "EAPI=8\nsrc_install() {\n  " + tc.command + "\n}\n"
+			if tc.name == "retained eclass" {
+				oldContents = "EAPI=8\n" + tc.command
+			}
+			s := Snapshot{Revision: "base", Complete: true, Files: map[string][]byte{
+				older: []byte(oldContents), auxiliary: []byte("old"),
+			}}
+			candidate := releaseCandidate(t, "2.0")
+			candidate.Auxiliary = map[string][]byte{tc.incoming: []byte("new")}
+			plan, err := Plan(policy, s, candidate)
+			if tc.wantError != "" {
+				require.ErrorContains(t, err, tc.wantError)
+				require.ErrorContains(t, err, "foo-bin-1.0.ebuild")
+				require.ErrorContains(t, err, "units/config")
+				require.Empty(t, plan.Edits)
+				require.Equal(t, []byte("old"), s.Files[auxiliary])
+				return
+			}
+			require.NoError(t, err)
+			updated := applySnapshot(s, plan)
+			require.Equal(t, []byte("new"), updated.Files[dir+"/files/"+tc.incoming])
+			if tc.prune {
+				require.NotContains(t, updated.Files, older)
+			} else {
+				require.Equal(t, s.Files[older], updated.Files[older])
+			}
+			if tc.incoming != "units/config" {
+				require.Equal(t, []byte("old"), updated.Files[auxiliary])
+			}
+			rerun, err := Plan(policy, updated, candidate)
+			require.NoError(t, err)
+			require.Empty(t, rerun.Edits)
+		})
+	}
+}
+
 func TestChangeSetValidationSeparatesFilesFromOwnershipEvidence(t *testing.T) {
 	const name = "foo-1.0.tar.gz"
 	snapshot := Snapshot{Revision: "base", Complete: true, Files: map[string][]byte{name: nil}}
