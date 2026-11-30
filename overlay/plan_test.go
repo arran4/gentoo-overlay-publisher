@@ -107,6 +107,77 @@ func TestOverlayThickReconcileAndRevisionStability(t *testing.T) {
 	require.Equal(t, []byte("unrelated"), s.Files["other/pkg/Manifest"])
 }
 
+func TestOverwriteReconcilesOnlyTheSelectedVersionCache(t *testing.T) {
+	const selectedCache = "metadata/md5-cache/app-misc/foo-bin-1.0"
+	const retainedCache = "metadata/md5-cache/app-misc/foo-bin-0.9"
+	const neighboringCache = "metadata/md5-cache/app-misc/foo-bin-tools-1.0"
+	for _, tc := range []struct {
+		name, layout, cache, wantCache string
+		generate, unchanged            bool
+	}{
+		{name: "overwrite without a replacement cache", generate: true},
+		{name: "configuration suppresses new cache", cache: "generated"},
+		{name: "layout suppresses new cache", layout: "cache-formats = ", cache: "generated", generate: true},
+		{name: "cache replacement", cache: "generated", wantCache: "generated", generate: true},
+		{name: "unchanged ebuild preserves its cache", wantCache: "previous", unchanged: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			policy := preferences()
+			policy.ConflictResolution = config.ConflictResolutionOverwrite
+			policy.MetaCache = tc.generate
+			candidate := releaseCandidate(t, "1.0")
+			candidate.Ebuild = []byte("EAPI=8\ninherit systemd\n")
+			candidate.MetaCache = []byte(tc.cache)
+			previous := []byte("EAPI=8\n")
+			if tc.unchanged {
+				previous = candidate.Ebuild
+			}
+			snapshot := Snapshot{Revision: "base", Complete: true, Files: map[string][]byte{
+				"metadata/layout.conf":      []byte(tc.layout),
+				dir + "/foo-bin-1.0.ebuild": previous,
+				dir + "/foo-bin-0.9.ebuild": []byte("EAPI=8\n"),
+				selectedCache:               []byte("previous"),
+				retainedCache:               []byte("retained"),
+				neighboringCache:            []byte("unrelated"),
+			}}
+			changes, err := Plan(policy, snapshot, candidate)
+			require.NoError(t, err)
+			result := applySnapshot(snapshot, changes)
+			if tc.wantCache == "" {
+				require.NotContains(t, result.Files, selectedCache)
+			} else {
+				require.Equal(t, tc.wantCache, string(result.Files[selectedCache]))
+			}
+			require.Equal(t, "retained", string(result.Files[retainedCache]))
+			require.Equal(t, "unrelated", string(result.Files[neighboringCache]))
+			rerun, err := Plan(policy, result, candidate)
+			require.NoError(t, err)
+			require.Empty(t, rerun.Edits)
+		})
+	}
+}
+
+func TestRetentionRemovesCacheWhenGenerationIsDisabled(t *testing.T) {
+	for _, generate := range []bool{false, true} {
+		policy := preferences()
+		policy.KeepVersions = 1
+		policy.VersionRetentionStrategy = config.VersionRetentionStrategyKeepLatest
+		policy.MetaCache = generate
+		snapshot := Snapshot{Revision: "base", Complete: true, Files: map[string][]byte{
+			"metadata/layout.conf":                          []byte("cache-formats = \n"),
+			dir + "/foo-bin-1.0-r1.ebuild":                  []byte("EAPI=8\n"),
+			"metadata/md5-cache/app-misc/foo-bin-1.0-r1":    []byte("removed version cache"),
+			"metadata/md5-cache/app-misc/foo-bin-tools-1.0": []byte("unrelated"),
+		}}
+		changes, err := Plan(policy, snapshot, releaseCandidate(t, "2.0"))
+		require.NoError(t, err)
+		result := applySnapshot(snapshot, changes)
+		require.NotContains(t, result.Files, dir+"/foo-bin-1.0-r1.ebuild")
+		require.NotContains(t, result.Files, "metadata/md5-cache/app-misc/foo-bin-1.0-r1")
+		require.Equal(t, "unrelated", string(result.Files["metadata/md5-cache/app-misc/foo-bin-tools-1.0"]))
+	}
+}
+
 func TestOverlayRefusesUnsafePlans(t *testing.T) {
 	candidate := releaseCandidate(t, "1.0")
 	empty := Snapshot{Revision: "base", Complete: true, Files: map[string][]byte{}}
