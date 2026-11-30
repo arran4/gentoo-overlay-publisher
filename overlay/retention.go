@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"fmt"
 	"maps"
-	"math"
 	"path"
 	"slices"
 	"strings"
@@ -63,10 +62,7 @@ func chooseVersion(policy config.Resolved, versions map[string]*version.Version,
 			equalAux(directory, files, candidate.Auxiliary) {
 			return existing, nil
 		}
-		if existing.Revision() == math.MaxInt {
-			return nil, fmt.Errorf("existing ebuild revision cannot be incremented")
-		}
-		return incoming.WithRevision(existing.Revision() + 1), nil
+		return incoming.WithNextRevision(existing), nil
 	case config.ConflictResolutionFail:
 		if existing != nil {
 			return nil, fmt.Errorf("ebuild version already exists under Fail conflict policy")

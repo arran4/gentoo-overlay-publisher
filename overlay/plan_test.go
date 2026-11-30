@@ -107,6 +107,29 @@ func TestOverlayThickReconcileAndRevisionStability(t *testing.T) {
 	require.Equal(t, []byte("unrelated"), s.Files["other/pkg/Manifest"])
 }
 
+func TestOverlayRevisionAndRetentionUsePortageNumericRange(t *testing.T) {
+	policy := preferences()
+	policy.KeepVersions = 1
+	policy.VersionRetentionStrategy = config.VersionRetentionStrategyKeepLatest
+	previous := dir + "/foo-bin-1.2-r" + strings.Repeat("9", 25) + ".ebuild"
+	current := "01.2-r1" + strings.Repeat("0", 25)
+	snapshot := Snapshot{Revision: "base", Complete: true, Files: map[string][]byte{
+		previous: []byte("EAPI=8\nDESCRIPTION=\"before\"\n"),
+	}}
+	incoming := releaseCandidate(t, "01.2")
+	incoming.Ebuild = []byte("EAPI=8\nDESCRIPTION=\"after\"\n")
+	plan, err := Plan(policy, snapshot, incoming)
+	require.NoError(t, err)
+	require.Equal(t, current, plan.Version)
+	updated := applySnapshot(snapshot, plan)
+	require.Contains(t, updated.Files, dir+"/foo-bin-"+current+".ebuild")
+	require.NotContains(t, updated.Files, previous)
+	rerun, err := Plan(policy, updated, incoming)
+	require.NoError(t, err)
+	require.Equal(t, current, rerun.Version)
+	require.Empty(t, rerun.Edits)
+}
+
 func TestOverwriteReconcilesOnlyTheSelectedVersionCache(t *testing.T) {
 	const selectedCache = "metadata/md5-cache/app-misc/foo-bin-1.0"
 	const retainedCache = "metadata/md5-cache/app-misc/foo-bin-0.9"
