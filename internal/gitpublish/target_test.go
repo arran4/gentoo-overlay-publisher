@@ -3,11 +3,11 @@ package gitpublish
 import (
 	"os"
 	"path/filepath"
-
-	"github.com/arran4/gentoo-overlay-publisher/internal/localoverlay"
+	"strings"
 	"testing"
 
 	"github.com/arran4/gentoo-overlay-publisher/config"
+	"github.com/arran4/gentoo-overlay-publisher/internal/localoverlay"
 	"github.com/arran4/gentoo-overlay-publisher/overlay"
 	"github.com/arran4/gentoo-overlay-publisher/release"
 	"github.com/stretchr/testify/require"
@@ -99,4 +99,94 @@ func TestReviewUpdatesRequireOwnedHistoryAndCurrentBase(t *testing.T) {
 	// A published review still based on an older main must be reconciled by a maintainer.
 	target.Checkout.Base = commit(base, "independent advance on main")
 	require.ErrorContains(t, target.verifyReviewHistory(ctx, policy, second, marker), "not based on the current overlay base")
+}
+
+func TestPullRequestMustMatchThePublicationRepositoryAndRefs(t *testing.T) {
+	target := Target{fork: "Org/review-overlay", baseRepo: "org/overlay", baseRef: "main"}
+	branch := "publisher/review"
+	marker := "<!-- Gentoo-Overlay-Publisher: app-misc/example-bin owner/source v1.0 -->"
+	sha := strings.Repeat("a", 40)
+	pr := pull{URL: "https://github.com/Org/overlay/pull/7", Number: 7, Body: marker + "\n\nRelease link", State: "open"}
+	pr.Head.Ref, pr.Head.SHA, pr.Head.Repo.FullName = branch, sha, "org/review-overlay"
+	pr.Base.Ref, pr.Base.Repo.FullName = "main", "Org/overlay"
+	require.True(t, target.matchesPull(pr, branch, marker, sha))
+
+	for _, tc := range []struct {
+		name string
+		edit func(*pull)
+	}{
+		{"displaced marker", func(pr *pull) { pr.Body = "> " + marker }},
+		{"different head repository", func(pr *pull) { pr.Head.Repo.FullName = "org/another-overlay" }},
+		{"different head branch", func(pr *pull) { pr.Head.Ref = "another-review" }},
+		{"different head commit", func(pr *pull) { pr.Head.SHA = strings.Repeat("b", 40) }},
+		{"different base", func(pr *pull) { pr.Base.Ref = "maintenance" }},
+		{"different base repository", func(pr *pull) { pr.Base.Repo.FullName = "org/unrelated" }},
+		{"different PR link", func(pr *pull) { pr.URL = "https://github.com/org/overlay/pull/8" }},
+		{"closed", func(pr *pull) { pr.State = "closed" }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := pr
+			tc.edit(&got)
+			require.False(t, target.matchesPull(got, branch, marker, sha))
+		})
+	}
+
+	fields := target.pullRequestFields(branch, "Release", marker, true)
+	require.Equal(t, "Org:publisher/review", fields["head"])
+	require.Equal(t, "review-overlay", fields["head_repo"])
+	target.fork = target.baseRepo
+	require.NotContains(t, target.pullRequestFields(branch, "Release", marker, true), "head_repo")
+}
+
+func TestReviewPushLeasesExactRefAndOnlyAllowsFastForward(t *testing.T) {
+	ctx := t.Context()
+	local, remoteDir := t.TempDir(), t.TempDir()
+	run := func(dir string, args ...string) string {
+		t.Helper()
+		result, err := git(ctx, dir, "", args...)
+		require.NoError(t, err, "%v", args)
+		return result
+	}
+	run(local, "init", "--quiet", "--initial-branch=main")
+	run(remoteDir, "init", "--quiet", "--bare")
+	tree := run(local, "write-tree")
+	makeCommit := func(parent, message string) string {
+		t.Helper()
+		args := []string{"-c", "user.name=Tester", "-c", "user.email=tester@example.com", "commit-tree", tree, "-m", message}
+		if parent != "" {
+			args = append(args, "-p", parent)
+		}
+		return run(local, args...)
+	}
+	base := makeCommit("", "base")
+	start := makeCommit(base, "existing")
+	next := makeCommit(start, "publisher update")
+	remote, ref := "file://"+remoteDir, "refs/heads/review"
+	push := func(previous, commit string) error {
+		t.Helper()
+		args, err := reviewPushArgs(ctx, local, remote, ref, previous, commit)
+		if err != nil {
+			return err
+		}
+		_, err = git(ctx, local, "", append([]string{"-c", "protocol.file.allow=always"}, args...)...)
+		return err
+	}
+	require.NoError(t, push("", start))
+	require.Equal(t, start, run(remoteDir, "rev-parse", ref))
+	require.Error(t, push("", next), "an absent-ref lease cannot update an existing branch")
+
+	// An operator may rewind or delete a branch while a publisher prepares a
+	// valid child of the observed head. Ordinary fast-forward push would accept
+	// both changes, but the lease must reject them.
+	run(remoteDir, "update-ref", ref, base, start)
+	require.Error(t, push(start, next))
+	require.Equal(t, base, run(remoteDir, "rev-parse", ref))
+	run(remoteDir, "update-ref", "-d", ref, base)
+	require.Error(t, push(start, next))
+	require.Empty(t, run(remoteDir, "for-each-ref", ref))
+
+	require.NoError(t, push("", start))
+	require.ErrorContains(t, push(start, base), "directly extend")
+	require.NoError(t, push(start, next))
+	require.Equal(t, next, run(remoteDir, "rev-parse", ref))
 }
