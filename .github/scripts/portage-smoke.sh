@@ -56,29 +56,41 @@ commit="$(jq -r '.release.commit' "$work/event-plan.json")"
 bash "$(dirname "$0")/header-dist-fixture.sh" "$work/dist" "$commit"
 (
   cd "$work"
-  GITHUB_EVENT_NAME= GITHUB_REPOSITORY=arran4/header "$work/publisher" plan "${target[@]}"
+  GITHUB_EVENT_NAME='' GITHUB_REPOSITORY=arran4/header "$work/publisher" plan "${target[@]}"
 ) > "$work/dist-plan.json"
 jq -e '.status == "planned" and .release.source == "GoReleaser metadata" and .release.tag == "v0.0.6"' "$work/dist-plan.json" >/dev/null
 diff -u <(jq -r .fingerprint "$work/event-plan.json") <(jq -r .fingerprint "$work/dist-plan.json")
 
 (
   cd "$work"
-  GITHUB_EVENT_NAME= GITHUB_REPOSITORY=arran4/header "$work/publisher" plan --dist "$work/dist" "${target[@]}"
+  GITHUB_EVENT_NAME='' GITHUB_REPOSITORY=arran4/header "$work/publisher" plan --dist "$work/dist" "${target[@]}"
 ) > "$work/absolute-dist-plan.json"
 jq -e '.status == "planned" and .release.source == "GoReleaser metadata"' "$work/absolute-dist-plan.json" >/dev/null
 diff -u <(jq -r .fingerprint "$work/dist-plan.json") <(jq -r .fingerprint "$work/absolute-dist-plan.json")
 printf '%s\n' 'An absolute dist selection verified the same release and relative artifact index.'
 
+expect_rejection() {
+  local diagnostic="$1"
+  shift
+  if "$@" > "$work/rejected.json" 2> "$work/rejected.err"; then
+    printf 'Expected apply to fail with: %s\n' "$diagnostic" >&2
+    return 1
+  fi
+  if ! grep -F -- "$diagnostic" "$work/rejected.err"; then
+    printf 'Expected apply to fail with: %s\n' "$diagnostic" >&2
+    cat "$work/rejected.err" >&2
+    return 1
+  fi
+}
+
 mv "$work/dist/artifacts.json" "$work/full-artifacts.json"
 jq '.[0:1]' "$work/full-artifacts.json" > "$work/dist/artifacts.json"
-if (
+(
   cd "$work"
-  GITHUB_EVENT_NAME= GITHUB_REPOSITORY=arran4/header "$work/publisher" plan "${target[@]}"
-) > "$work/partial-plan.json" 2> "$work/partial-plan.err"; then
-  printf '%s\n' 'A partial dist index unexpectedly produced a plan.' >&2
-  exit 1
-fi
-grep -F 'dist artifact index omits a selected published Linux archive' "$work/partial-plan.err"
+  GITHUB_EVENT_NAME='' GITHUB_REPOSITORY=arran4/header expect_rejection \
+    'dist artifact index omits a selected published Linux archive' \
+    "$work/publisher" apply "${target[@]}"
+)
 test -z "$(git -C "$work/overlay" status --porcelain)"
 mv "$work/full-artifacts.json" "$work/dist/artifacts.json"
 
@@ -115,6 +127,67 @@ gentoo_overlays:
     version_retention_strategy: keep_latest
     meta_cache: true
 YAML
+
+# Compare a disposable copy with its expected tree after each rejected apply.
+rejected_overlay="$work/rejected-overlay"
+cp -a "$work/overlay" "$rejected_overlay"
+rejected_target=(--overlay-dir "$rejected_overlay" --package app-text/header-bin --license MIT --format=json)
+rejected_apply=("$work/publisher" apply --release-repository arran4/header --tag v0.0.6 "${rejected_target[@]}")
+
+asset=header_0.0.6_linux_386.tar.gz
+cp "$work/dist/$asset" "$work/original-archive"
+# Corrupt one byte without changing the published archive's length.
+printf '\000' | dd of="$work/dist/$asset" bs=1 count=1 conv=notrunc status=none
+(
+  cd "$work"
+  GITHUB_EVENT_NAME='' GITHUB_REPOSITORY=arran4/header expect_rejection \
+    'dist archive bytes do not match the selected published release' \
+    "$work/publisher" apply "${rejected_target[@]}"
+)
+mv "$work/original-archive" "$work/dist/$asset"
+diff -r --no-dereference "$work/overlay" "$rejected_overlay"
+
+cat > "$work/header-conflict.yaml" <<'YAML'
+version: 1
+gentoo_overlays:
+  - name: header
+    category: app-text
+    conflict_resolution: Fail
+YAML
+expect_rejection 'ebuild version already exists under Fail conflict policy' \
+  "${rejected_apply[@]}" --config "$work/header-conflict.yaml"
+diff -r --no-dereference "$work/overlay" "$rejected_overlay"
+
+rejected_manifest="$rejected_overlay/app-text/header-bin/Manifest"
+awk -v archive="$asset" '
+  $1 == "DIST" && $2 == archive { $5 = (substr($5, 1, 1) == "0" ? "1" : "0") substr($5, 2) }
+  { print }
+' "$header_dir/Manifest" > "$rejected_manifest"
+cp -a "$rejected_overlay" "$work/expected-collision"
+expect_rejection "distfile $asset collides with an existing DIST record" "${rejected_apply[@]}"
+diff -r --no-dereference "$work/expected-collision" "$rejected_overlay"
+cp "$header_dir/Manifest" "$rejected_manifest"
+
+# Make a concurrent layout edit at the patch-staging boundary. The real Git
+# command still prepares the patch. The edit is outside its file preimages.
+cp -a "$rejected_overlay" "$work/expected-stale"
+printf '\n# Concurrent layout edit\n' >> "$work/expected-stale/metadata/layout.conf"
+mkdir "$work/git-shim"
+cat > "$work/git-shim/git" <<'SH'
+#!/bin/sh
+set -eu
+if [ "$1" = diff ] && [ "$2" = --no-index ]; then
+  printf '\n# Concurrent layout edit\n' >> "$SMOKE_STALE_LAYOUT"
+fi
+exec "$SMOKE_REAL_GIT" "$@"
+SH
+chmod +x "$work/git-shim/git"
+SMOKE_REAL_GIT="$(command -v git)" SMOKE_STALE_LAYOUT="$rejected_overlay/metadata/layout.conf" \
+  PATH="$work/git-shim:$PATH" expect_rejection 'overlay snapshot changed; read it again and replan' \
+  "${rejected_apply[@]}" --config "$work/header-retention.yaml"
+diff -r --no-dereference "$work/expected-stale" "$rejected_overlay"
+printf '%s\n' 'Rejected corrupted dist bytes, an ebuild conflict, a DIST collision and a stale snapshot without writing overlay changes.'
+
 "$work/publisher" apply --release-repository arran4/header --tag v0.0.5 \
   --config "$work/header-retention.yaml" "${target[@]}" > "$work/header-backfill.json"
 jq -e '.status == "applied" and .gentoo_version == "0.0.5"' "$work/header-backfill.json" >/dev/null
