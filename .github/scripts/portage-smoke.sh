@@ -222,6 +222,22 @@ printf '%s\n' 'Retention removed the old header cache with generation disabled. 
 jq -e '.status == "noop" and .gentoo_version == "0.0.6-r1"' "$work/header-revision-rerun.json" >/dev/null
 printf '%s\n' 'Backfilled header v0.0.5, preserved v0.0.6, retained v0.0.6-r1 and confirmed an unchanged rerun.'
 
+layout="$work/overlay/metadata/layout.conf"
+grep -Fx 'thin-manifests = true' "$layout" >/dev/null
+sed -i 's/^thin-manifests = true$/thin-manifests = false/' "$layout"
+"$work/publisher" apply --release-repository arran4/header --tag v0.0.6 \
+  --config "$work/header-retention.yaml" "${target[@]}" > "$work/header-thick.json"
+jq -e '.status == "applied" and .gentoo_version == "0.0.6-r1"
+  and [.edits[].path] == ["app-text/header-bin/Manifest"]' "$work/header-thick.json" >/dev/null
+grep -F 'EBUILD header-bin-0.0.6-r1.ebuild ' "$header_dir/Manifest" >/dev/null
+grep -F 'MISC metadata.xml ' "$header_dir/Manifest" >/dev/null
+
+playerctl_commit=71d9b7961099da3619cefe5c5dbe1b1c3bde5e94
+git init --quiet "$work/playerctl-source"
+git -C "$work/playerctl-source" fetch --quiet --no-tags --depth=1 \
+  https://github.com/arran4/go-playerctl.git "$playerctl_commit"
+git -C "$work/playerctl-source" show "$playerctl_commit:data/mpris-dbus-interface.xml" > "$work/source-interface.xml"
+
 cat > "$work/playerctl.yaml" <<'YAML'
 version: 1
 gentoo_overlays:
@@ -229,6 +245,9 @@ gentoo_overlays:
     category: media-sound
     license: LGPL-3
     ids: [default]
+    files:
+      - glob: data/mpris-dbus-interface.xml
+        name_template: mpris/interface.xml
     doexe:
       - src_id: default
         src: goplayerctl
@@ -240,16 +259,26 @@ gentoo_overlays:
       - src_id: default
         src: data/goplayerctl.zsh
         dst: /usr/share/zsh/site-functions/_goplayerctl-smoke
+      - src: files/mpris/interface.xml
+        dst: /usr/share/go-playerctl-smoke/interface.xml
     doman: [doc/goplayerctl.1]
     dodoc: [README.md]
 YAML
 "$work/publisher" apply --release-repository arran4/go-playerctl --tag v0.0.23 \
   --config "$work/playerctl.yaml" --overlay-dir "$work/overlay" --format=json > "$work/playerctl.json"
-jq -e '.status == "applied" and .release.tag == "v0.0.23" and .package == "media-sound/go-playerctl-bin"' "$work/playerctl.json" >/dev/null
+jq -e --arg commit "$playerctl_commit" '.status == "applied" and .release.tag == "v0.0.23"
+  and .release.commit == $commit and .package == "media-sound/go-playerctl-bin"' "$work/playerctl.json" >/dev/null
+playerctl_dir="$work/overlay/media-sound/go-playerctl-bin"
 diff -u <(printf '%s\n' go-playerctl_0.0.23_linux_{amd64,arm64}.tar.gz) \
-  <(awk '$1 == "DIST" {print $2}' "$work/overlay/media-sound/go-playerctl-bin/Manifest")
-test ! -e "$work/overlay/media-sound/go-playerctl-bin/files"
-printf '%s\n' 'Selected both published Linux go-playerctl archives with executable, man page and completion mappings.'
+  <(awk '$1 == "DIST" {print $2}' "$playerctl_dir/Manifest")
+cmp "$work/source-interface.xml" "$playerctl_dir/files/mpris/interface.xml"
+size="$(stat -c %s "$work/source-interface.xml")"
+blake2b="$(b2sum < "$work/source-interface.xml")"
+sha512="$(sha512sum < "$work/source-interface.xml")"
+diff -u <(printf 'AUX mpris/interface.xml %s BLAKE2B %s SHA512 %s\n' "$size" "${blake2b%% *}" "${sha512%% *}") \
+  <(awk '$1 == "AUX"' "$playerctl_dir/Manifest")
+grep -F "\${FILESDIR}/mpris/interface.xml" "$playerctl_dir/go-playerctl-bin-0.0.23.ebuild" >/dev/null
+printf '%s\n' 'Verified the thick Manifest AUX record and source checkout bytes for go-playerctl.'
 
 docker create --name "$container" -v /var/db/repos/gentoo "$portage" /bin/true >/dev/null
 docker inspect --format '{{.Name}}' "$container" >/dev/null
@@ -272,7 +301,8 @@ if ! docker run --rm --volumes-from "${container}:ro" \
     compgen -G "/usr/share/doc/go-playerctl-bin-0.0.23/README.md*"
     test -f /usr/share/bash-completion/completions/goplayerctl-smoke
     test -f /usr/share/zsh/site-functions/_goplayerctl-smoke
-    printf "%s\n" "Installed go-playerctl executable, man page, documentation and completions"
+    cmp /usr/share/go-playerctl-smoke/interface.xml /var/db/repos/smoke/media-sound/go-playerctl-bin/files/mpris/interface.xml
+    printf "%s\n" "Installed go-playerctl executable, man page, documentation, completions and source-derived auxiliary file"
   ' > "$work/portage.log" 2>&1; then
   # Public release redirects contain short-lived signed query strings.
   tail -80 "$work/portage.log" | sed -E 's#(https?://[^ ?]+)\?[^ ]*#\1?<redacted>#g'
