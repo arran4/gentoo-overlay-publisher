@@ -163,6 +163,9 @@ func (p *planner) resolveItem(section installSection, item config.InstallItem) (
 	if item.Src == "" && item.SrcID == "" {
 		return nil, fmt.Errorf("gentoo %s: either src or src_id is required", section.name)
 	}
+	if err := checkItemPaths(section.name, item); err != nil {
+		return nil, err
+	}
 	archs, err := gentooArchitectures(item.Archs)
 	if err != nil {
 		return nil, fmt.Errorf("gentoo %s: %w", section.name, err)
@@ -320,6 +323,25 @@ func validateArchiveLayouts(section string, item config.InstallItem, archives []
 			continue
 		}
 		return fmt.Errorf("gentoo %s: src_id %q has mismatched archive layouts across architectures; specify archs and src explicitly", section, item.SrcID)
+	}
+	return nil
+}
+
+// checkItemPaths keeps installs inside ${ED} and the unpacked archive. Only a
+// dosym link target may legitimately use ".." because it is not opened.
+func checkItemPaths(section string, item config.InstallItem) error {
+	for field, value := range map[string]string{"src": item.Src, "dst": item.Dst} {
+		if strings.ContainsAny(value, "\x00\r\n") {
+			return fmt.Errorf("gentoo %s: %s contains a control character", section, field)
+		}
+		if field == "src" && section == "dosym" {
+			continue
+		}
+		for _, segment := range strings.Split(value, "/") {
+			if segment == ".." {
+				return fmt.Errorf("gentoo %s: %s must not contain \"..\" path segments", section, field)
+			}
+		}
 	}
 	return nil
 }
