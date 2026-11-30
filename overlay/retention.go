@@ -12,7 +12,7 @@ import (
 	"github.com/arran4/gentoo-overlay-publisher/version"
 )
 
-func packageVersions(directory, pkg string, files map[string][]byte) map[string]*version.Version {
+func packageVersions(directory, pkg string, files map[string][]byte) (map[string]*version.Version, error) {
 	versions := make(map[string]*version.Version)
 	for name := range files {
 		if path.Dir(name) != directory {
@@ -23,7 +23,15 @@ func packageVersions(directory, pkg string, files map[string][]byte) map[string]
 			versions[base] = version
 		}
 	}
-	return versions
+	order := slices.Sorted(maps.Keys(versions))
+	slices.SortStableFunc(order, func(a, b string) int { return versions[a].Compare(versions[b]) })
+	for i := 1; i < len(order); i++ {
+		previous, current := order[i-1], order[i]
+		if versions[previous].Compare(versions[current]) == 0 {
+			return nil, fmt.Errorf("existing ebuilds %q and %q have equal Gentoo versions", previous, current)
+		}
+	}
+	return versions, nil
 }
 
 func chooseVersion(policy config.Resolved, versions map[string]*version.Version, files map[string][]byte, candidate Candidate, incoming *version.Version) (*version.Version, error) {

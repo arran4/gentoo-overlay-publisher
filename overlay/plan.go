@@ -110,15 +110,29 @@ func Plan(policy config.Resolved, snapshot Snapshot, candidate Candidate) (Chang
 	if working == nil {
 		working = make(map[string][]byte)
 	}
-	cachePrefix := path.Join(policy.OverlayPath, "metadata/md5-cache", policy.Category, policy.PackageName()+"-")
-	existing := packageVersions(directory, policy.PackageName(), snapshot.Files)
+	cacheDir := path.Join(policy.OverlayPath, "metadata/md5-cache", policy.Category)
+	existing, err := packageVersions(directory, policy.PackageName(), snapshot.Files)
+	if err != nil {
+		return ChangeSet{}, err
+	}
 	selected, err := chooseVersion(policy, existing, snapshot.Files, candidate, pv)
 	if err != nil {
 		return ChangeSet{}, err
 	}
 	newName := policy.PackageName() + "-" + selected.String() + ".ebuild"
+	var replacedName string
+	if policy.ConflictResolution == config.ConflictResolutionOverwrite {
+		// Gentoo allows only one spelling of each equivalent version on disk.
+		for name, existingVersion := range existing {
+			if name != newName && existingVersion.Compare(selected) == 0 {
+				replacedName = name
+				delete(existing, name)
+				break
+			}
+		}
+	}
 	ebuildPath := path.Join(directory, newName)
-	cachePath := cachePrefix + selected.String()
+	cachePath := path.Join(cacheDir, strings.TrimSuffix(newName, ".ebuild"))
 	previousEbuild := working[ebuildPath]
 	if !bytes.Equal(previousEbuild, candidate.Ebuild) &&
 		bytes.Equal(semanticEbuild(previousEbuild), semanticEbuild(candidate.Ebuild)) &&
@@ -142,9 +156,12 @@ func Plan(policy config.Resolved, snapshot Snapshot, candidate Candidate) (Chang
 	if err != nil {
 		return ChangeSet{}, err
 	}
+	if replacedName != "" {
+		deleted = append(deleted, replacedName)
+	}
 	for _, name := range deleted {
 		delete(working, path.Join(directory, name))
-		delete(working, cachePrefix+existing[name].String())
+		delete(working, path.Join(cacheDir, strings.TrimSuffix(name, ".ebuild")))
 	}
 	if err := reconcileMetadata(working, path.Join(directory, "metadata.xml"), policy.MetadataPolicy); err != nil {
 		return ChangeSet{}, err
