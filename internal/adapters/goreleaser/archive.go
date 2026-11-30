@@ -15,6 +15,7 @@ import (
 	"io"
 	"io/fs"
 	"path"
+	"path/filepath"
 	"slices"
 	"strings"
 
@@ -279,9 +280,18 @@ func corroborateLocal(options ArchiveOptions, item indexedArchive, remote releas
 	if root == "" {
 		root = "dist"
 	}
-	name := strings.TrimPrefix(item.Path, "./")
-	relative, underDist := strings.CutPrefix(name, root+"/")
-	if !underDist || !validMember(root) || !validMember(relative) || path.Base(relative) != item.Name {
+	name := item.Path
+	if options.WorkingDirectory != "" {
+		if !filepath.IsAbs(root) {
+			root = filepath.Join(options.WorkingDirectory, root)
+		}
+		if !filepath.IsAbs(name) {
+			name = filepath.Join(options.WorkingDirectory, name)
+		}
+	}
+	relative, err := filepath.Rel(root, name)
+	relative = filepath.ToSlash(relative)
+	if err != nil || !validMember(relative) || path.Base(relative) != item.Name {
 		return errors.New("dist archive path does not stay inside the configured artifact directory")
 	}
 	file, err := options.Dist.Open(relative)

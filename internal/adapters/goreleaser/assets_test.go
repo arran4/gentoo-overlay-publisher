@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -253,5 +254,41 @@ func TestDistIndexCorroboratesThePublishedArchiveSelection(t *testing.T) {
 	}
 	if got, err := ResolveArchives(t.Context(), source, selected, options); err != nil || len(got.Archives) != 2 {
 		t.Fatalf("matching dist fallback = %d archives, err = %v", len(got.Archives), err)
+	}
+}
+
+func TestDistArchivePathsStayInTheSelectedDirectory(t *testing.T) {
+	workspace := t.TempDir()
+	root := filepath.Join(workspace, "build", "artifacts")
+	assetName := "project.tar.gz"
+	data := []byte("published archive bytes")
+	sha := sha256.Sum256(data)
+	archive := release.Archive{Size: int64(len(data)), Hashes: map[string]string{"SHA256": hex.EncodeToString(sha[:])}}
+	files := fstest.MapFS{assetName: {Data: data}, "nested/" + assetName: {Data: data}}
+	for _, tc := range []struct {
+		name, dist, path string
+		fail             bool
+	}{
+		{"relative root and index", "build/artifacts", "build/artifacts/" + assetName, false},
+		{"relative index in absolute root", root, "build/artifacts/" + assetName, false},
+		{"absolute index in relative root", "build/artifacts", filepath.Join(root, assetName), false},
+		{"nested path", root, "./build/artifacts/nested/" + assetName, false},
+		{"root prefix without directory boundary", root, filepath.Join(workspace, "build", "artifacts-old", assetName), true},
+		{"parent escape", root, "build/artifacts/../" + assetName, true},
+		{"wrong archive name", root, "build/artifacts/other.tar.gz", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			options := ArchiveOptions{Dist: files, DistDirectory: tc.dist, WorkingDirectory: workspace}
+			err := corroborateLocal(options, indexedArchive{Name: assetName, Path: tc.path}, archive)
+			if tc.fail {
+				if err == nil || !strings.Contains(err.Error(), "does not stay inside") {
+					t.Fatalf("expected confinement error, got %v", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+		})
 	}
 }
