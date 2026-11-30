@@ -6,6 +6,8 @@ The cache check disables generation for the retention step, verifies that the re
 
 The script switches the disposable overlay to thick Manifests after the header lifecycle checks. It copies the MPRIS interface XML from the verified go-playerctl release commit into the package's `files/` directory, verifies the thick Manifest's `AUX` size and hashes against the tagged source, and compares the installed file with the overlay copy after Portage runs.
 
+After both amd64 merges, Portage uses Gentoo's arm64 profile and an empty distfile cache to stage header v0.0.6-r1. The test verifies that only the arm64 archive was fetched and that the staged executable is AArch64. This stage uses the amd64 container and ends at the Portage install image.
+
 The CLI smoke checks rejected local applies with an incomplete dist index, corrupted archive bytes, the `Fail` version conflict policy, a conflicting `DIST` digest, and an overlay input that changes while the patch is prepared. It compares the resulting overlay with the expected tree, including the concurrent edit in the stale snapshot case.
 
 The ordinary verification workflow has read-only permissions. It runs the Go suite, calls the composite Action with matching GoReleaser artifacts, and then calls it with an explicit historical tag while the newer dist files are still present. It checks release provenance, the stale-dist warning and skipped publication under `skip_upload`. The public Gentoo smoke also runs the Action’s publishing script with a fixture for a `release.published` event, without a tag input or dist directory.

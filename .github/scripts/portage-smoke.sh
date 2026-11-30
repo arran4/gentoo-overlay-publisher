@@ -285,6 +285,7 @@ docker inspect --format '{{.Name}}' "$container" >/dev/null
 if ! docker run --rm --volumes-from "${container}:ro" \
   --mount "type=bind,src=$work/overlay,dst=/var/db/repos/smoke,readonly" \
   "$stage3" /bin/bash -euc '
+    set -o pipefail
     mkdir -p /etc/portage/repos.conf /etc/portage/package.accept_keywords
     printf "%s\n" "[gentoo]" "location = /var/db/repos/gentoo" > /etc/portage/repos.conf/gentoo.conf
     printf "%s\n" "[gentoo-overlay-publisher-smoke-overlay]" "location = /var/db/repos/smoke" "masters = gentoo" > /etc/portage/repos.conf/smoke.conf
@@ -303,9 +304,21 @@ if ! docker run --rm --volumes-from "${container}:ro" \
     test -f /usr/share/zsh/site-functions/_goplayerctl-smoke
     cmp /usr/share/go-playerctl-smoke/interface.xml /var/db/repos/smoke/media-sound/go-playerctl-bin/files/mpris/interface.xml
     printf "%s\n" "Installed go-playerctl executable, man page, documentation, completions and source-derived auxiliary file"
+
+    # Stage the foreign binary with Portage. The host binutils are for amd64.
+    ln -sfn /var/db/repos/gentoo/profiles/default/linux/arm64/23.0 /etc/portage/make.profile
+    printf "%s\n" "=app-text/header-bin-0.0.6-r1 ~arm64" > /etc/portage/package.accept_keywords/smoke
+    test "$(portageq envvar ARCH)" = arm64
+    export DISTDIR=/var/cache/distfiles-arm64 FEATURES="-strip -splitdebug"
+    ebuild --color n /var/db/repos/smoke/app-text/header-bin/header-bin-0.0.6-r1.ebuild clean install
+    test "$(find "$DISTDIR" -maxdepth 1 -type f -name "header_0.0.6_linux_*.tar.gz" -printf "%f\n")" = header_0.0.6_linux_arm64.tar.gz
+    arm64_header=/var/tmp/portage/app-text/header-bin-0.0.6-r1/image/usr/bin/header
+    test -x "$arm64_header"
+    LC_ALL=C readelf -h "$arm64_header" | grep -E "^[[:space:]]*Machine:[[:space:]]*AArch64$"
+    printf "%s\n" "Portage fetched only the arm64 header archive and staged an AArch64 executable"
   ' > "$work/portage.log" 2>&1; then
   # Public release redirects contain short-lived signed query strings.
   tail -80 "$work/portage.log" | sed -E 's#(https?://[^ ?]+)\?[^ ]*#\1?<redacted>#g'
   exit 1
 fi
-awk '/BLAKE2B.*SHA512|>>> Unpacking |>>> .*merged\.|Installed and invoked|Installed go-playerctl/' "$work/portage.log"
+awk '/BLAKE2B.*SHA512|>>> Unpacking |>>> .*merged\.|Installed and invoked|Installed go-playerctl|Portage fetched only the arm64 header archive/' "$work/portage.log"
