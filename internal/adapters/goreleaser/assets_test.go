@@ -226,6 +226,7 @@ func TestResolveArchivesUsesGoReleaserARMNamesAndMetadata(t *testing.T) {
 		{name: "legacy published name", stem: "project_1.2.3_linux_arm_7"},
 		{name: "custom published name", stem: "project-arm7", template: "{{ .ProjectName }}-{{ .Arch }}{{ .Arm }}"},
 		{name: "matching local metadata", stem: "project_1.2.3_linux_armv7", goarm: "7", useDist: true},
+		{name: "custom name omits ARM version", stem: "project-arm", template: "{{ .ProjectName }}-{{ .Arch }}", goarm: "7", useDist: true},
 		{name: "fallback to public name", stem: "project_1.2.3_linux_armv7", useDist: true},
 		{name: "mismatched local metadata", stem: "project_1.2.3_linux_armv7", goarm: "6", useDist: true, wantErr: "ARM version conflicts with the published archive name"},
 		{name: "unsupported local metadata", stem: "project_1.2.3_linux_armv7", goarm: "8", useDist: true, wantErr: "unsupported ARM version"},
@@ -561,6 +562,57 @@ func TestDistIndexCorroboratesThePublishedArchiveSelection(t *testing.T) {
 	}
 	if got, err := ResolveArchives(t.Context(), source, selected, options); err != nil || len(got.Archives) != 2 {
 		t.Fatalf("matching dist fallback = %d archives, err = %v", len(got.Archives), err)
+	}
+}
+
+func TestDistIndexCorroboratesTheTaggedArchiveLayout(t *testing.T) {
+	data := archiveWithMembers(t, "release/project", elf.EM_X86_64, "release/README.md", "release/example")
+	asset := assetFromBytes("project_1.2.3_linux_amd64.tar.gz", data)
+	selected := SelectedRelease{
+		Identity: release.Identity{Repository: repo, Tag: tag, Version: stableVersion},
+		Assets:   []Asset{asset}, UseDist: true,
+	}
+	for _, tc := range []struct {
+		name, wrapper, wantErr string
+		indexedBinaries        []string
+		strip                  bool
+	}{
+		{name: "agree", wrapper: "release/", indexedBinaries: []string{"./project"}},
+		{name: "equivalent stripped paths", wrapper: "release", indexedBinaries: []string{"project"}, strip: true},
+		{name: "missing index hint uses tagged binaries", wrapper: "release"},
+		{name: "other executable in same archive", wrapper: "release", indexedBinaries: []string{"example"}, wantErr: "binaries conflict with the tagged GoReleaser configuration"},
+		{name: "extra executable in same archive", wrapper: "release", indexedBinaries: []string{"project", "example"}, wantErr: "binaries conflict with the tagged GoReleaser configuration"},
+		{name: "omitted wrapper with already qualified path", indexedBinaries: []string{"release/project"}, wantErr: "wrapper conflicts with the tagged GoReleaser configuration"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			binary := "project"
+			if tc.strip {
+				binary = "bin/project"
+			}
+			index := indexedArchive{Name: asset.Name, Path: "dist/" + asset.Name, GOOS: "linux", GOARCH: "amd64", Type: "Archive"}
+			index.Extra.Wrapped, index.Extra.Bins = tc.wrapper, tc.indexedBinaries
+			indexData, err := json.Marshal([]indexedArchive{index})
+			if err != nil {
+				t.Fatal(err)
+			}
+			options := ArchiveOptions{
+				Config: Hints{Builds: []BuildHint{{Binary: binary}}, Archives: []ArchiveHint{{WrapInDirectory: "release", StripBinaryDirectory: tc.strip}}},
+				Dist:   fstest.MapFS{asset.Name: {Data: data}}, ArtifactIndex: indexData,
+			}
+			got, err := ResolveArchives(t.Context(), assetsStub{asset.Name: data}, selected, options)
+			if tc.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+					t.Fatalf("got %v, want %s", err, tc.wantErr)
+				}
+				return
+			}
+			if err != nil || len(got.Archives) != 1 {
+				t.Fatalf("archives = %+v, error = %v", got.Archives, err)
+			}
+			if archive := got.Archives[0]; archive.WrappedIn != "release" || !slices.Equal(archive.Binaries, []string{"project"}) {
+				t.Fatalf("unexpected matched archive layout %+v", archive)
+			}
+		})
 	}
 }
 
