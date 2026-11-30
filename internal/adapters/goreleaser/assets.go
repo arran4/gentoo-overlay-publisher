@@ -226,11 +226,19 @@ func fromPublished(identity release.Identity, options ArchiveOptions, assets map
 					return nil, err
 				}
 				if covered {
-					wrapped, err := archiveTemplate(spec.WrapInDirectory, map[string]string{
-						"ProjectName": project, "Version": identity.Version, "Tag": identity.Tag, "Os": "linux", "Arch": arch,
-					})
-					if err != nil {
-						return nil, err
+					wrapped := spec.WrapInDirectory
+					switch wrapped {
+					case "true":
+						wrapped = stem
+					case "false":
+						wrapped = ""
+					default:
+						wrapped, err = archiveTemplate(wrapped, map[string]string{
+							"ProjectName": project, "Version": identity.Version, "Tag": identity.Tag, "Os": "linux", "Arch": arch,
+						})
+						if err != nil {
+							return nil, err
+						}
 					}
 					matches = append(matches, archiveInput{asset: asset, id: spec.ID, arch: arch, format: format, bins: bins, wrapped: wrapped})
 				}
