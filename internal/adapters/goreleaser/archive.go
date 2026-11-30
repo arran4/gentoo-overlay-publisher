@@ -33,8 +33,14 @@ func inspectArchive(input archiveInput, data []byte) (release.Archive, error) {
 	}
 	sha := sha256.Sum256(data)
 	hash := hex.EncodeToString(sha[:])
-	if !strings.EqualFold(input.asset.Digest, "sha256:"+hash) {
+	if input.asset.Digest != "" && !strings.EqualFold(input.asset.Digest, "sha256:"+hash) {
 		return release.Archive{}, errors.New("download does not match the verified release SHA256 digest")
+	}
+	blake := blake2b.Sum512(data)
+	sha512digest := sha512.Sum512(data)
+	hashes := map[string]string{"SHA256": hash, "SHA512": hex.EncodeToString(sha512digest[:]), "BLAKE2B": hex.EncodeToString(blake[:])}
+	if input.asset.Digest == "" && (input.checksum.digest == "" || !strings.EqualFold(input.checksum.digest, hashes[input.checksum.algorithm])) {
+		return release.Archive{}, fmt.Errorf("download does not match the verified release %s digest", input.checksum.algorithm)
 	}
 
 	members := make(map[string]bool)
@@ -139,12 +145,10 @@ func inspectArchive(input archiveInput, data []byte) (release.Archive, error) {
 	}
 	slices.Sort(names)
 	slices.Sort(binaries)
-	blake := blake2b.Sum512(data)
-	sha512digest := sha512.Sum512(data)
 	return release.Archive{
 		ID: input.id, Name: input.asset.Name, URL: input.asset.URL,
 		GOOS: "linux", GOARCH: input.arch, Variant: input.arm, WrappedIn: wrapped, Size: int64(len(data)),
-		Hashes:  map[string]string{"SHA256": hash, "SHA512": hex.EncodeToString(sha512digest[:]), "BLAKE2B": hex.EncodeToString(blake[:])},
+		Hashes:  hashes,
 		Members: names, Binaries: slices.Compact(binaries),
 	}, nil
 }
