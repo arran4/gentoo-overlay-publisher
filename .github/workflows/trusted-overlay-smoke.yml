@@ -16,7 +16,7 @@ jobs:
     name: Verify PR creation from dist and both no-op reruns
     environment: overlay-smoke
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 30
     env:
       SMOKE_OVERLAY: arran4/gentoo-overlay-publisher-smoke-overlay
     steps:
@@ -164,3 +164,139 @@ jobs:
           test "$base" = "$EXPECTED_BASE"
           printf 'Created draft PR %s at %s and verified historical and release-event no-ops. Default branch stayed at %s.\n' \
             "$FIRST_PR" "$tip" "$base" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Prepare version-sequence branches and policy
+        id: sequence
+        shell: bash
+        run: |
+          set -euo pipefail
+          prefix="gentoo-overlay-publisher/smoke/$GITHUB_RUN_ID/sequence"
+          printf 'old=%s\nnew=%s\nrevision=%s\n' "$prefix/v005" "$prefix/v006" "$prefix/v006-r1" >> "$GITHUB_OUTPUT"
+          cat > "$RUNNER_TEMP/smoke-sequence.yaml" <<'YAML'
+          version: 1
+          gentoo_overlays:
+            - name: header
+              category: app-text
+              maintainers:
+                - type: person
+                  name: Arran Ubels
+                  email: gentoo@arran4.com
+          YAML
+          cp "$RUNNER_TEMP/smoke-sequence.yaml" "$RUNNER_TEMP/smoke-revision.yaml"
+          printf '    description: Smoke test revised package description\n' >> "$RUNNER_TEMP/smoke-revision.yaml"
+
+      - name: Publish oldest release to its own remote test PR
+        id: oldest
+        uses: ./.overlay-publisher
+        with:
+          source-repository: arran4/header
+          source: github-release
+          tag: v0.0.5
+          overlay-repository: ${{ env.SMOKE_OVERLAY }}
+          package: app-text/header-bin
+          license: MIT
+          config: ${{ runner.temp }}/smoke-sequence.yaml
+          base: main
+          branch: ${{ steps.sequence.outputs.old }}
+          draft: 'true'
+          token: ${{ secrets.SMOKE_OVERLAY_TOKEN }}
+
+      - name: Publish newer release against the preceding test branch
+        id: newer
+        uses: ./.overlay-publisher
+        with:
+          source-repository: arran4/header
+          source: github-release
+          tag: v0.0.6
+          overlay-repository: ${{ env.SMOKE_OVERLAY }}
+          package: app-text/header-bin
+          license: MIT
+          config: ${{ runner.temp }}/smoke-sequence.yaml
+          base: ${{ steps.sequence.outputs.old }}
+          branch: ${{ steps.sequence.outputs.new }}
+          draft: 'true'
+          token: ${{ secrets.SMOKE_OVERLAY_TOKEN }}
+
+      - name: Publish a changed revision against the newer test branch
+        id: revision
+        uses: ./.overlay-publisher
+        with:
+          source-repository: arran4/header
+          source: github-release
+          tag: v0.0.6
+          overlay-repository: ${{ env.SMOKE_OVERLAY }}
+          package: app-text/header-bin
+          license: MIT
+          config: ${{ runner.temp }}/smoke-revision.yaml
+          base: ${{ steps.sequence.outputs.new }}
+          branch: ${{ steps.sequence.outputs.revision }}
+          draft: 'true'
+          token: ${{ secrets.SMOKE_OVERLAY_TOKEN }}
+
+      - name: Repeat the revision publication
+        id: revision_repeat
+        uses: ./.overlay-publisher
+        with:
+          source-repository: arran4/header
+          source: github-release
+          tag: v0.0.6
+          overlay-repository: ${{ env.SMOKE_OVERLAY }}
+          package: app-text/header-bin
+          license: MIT
+          config: ${{ runner.temp }}/smoke-revision.yaml
+          base: ${{ steps.sequence.outputs.new }}
+          branch: ${{ steps.sequence.outputs.revision }}
+          draft: 'true'
+          token: ${{ secrets.SMOKE_OVERLAY_TOKEN }}
+
+      - name: Verify all remote PRs and cumulative ebuild versions
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.SMOKE_OVERLAY_TOKEN }}
+          ORIGINAL_MAIN: ${{ steps.target.outputs.base }}
+          OLD_BRANCH: ${{ steps.sequence.outputs.old }}
+          NEW_BRANCH: ${{ steps.sequence.outputs.new }}
+          REV_BRANCH: ${{ steps.sequence.outputs.revision }}
+          OLD_PR: ${{ steps.oldest.outputs.pull-request-number }}
+          NEW_PR: ${{ steps.newer.outputs.pull-request-number }}
+          REV_PR: ${{ steps.revision.outputs.pull-request-number }}
+          OLD_STATUS: ${{ steps.oldest.outputs.status }}
+          NEW_STATUS: ${{ steps.newer.outputs.status }}
+          REV_STATUS: ${{ steps.revision.outputs.status }}
+          REV_VERSION: ${{ steps.revision.outputs.resolved-version }}
+          REPEAT_PR: ${{ steps.revision_repeat.outputs.pull-request-number }}
+          REPEAT_STATUS: ${{ steps.revision_repeat.outputs.status }}
+          REPEAT_CHANGED: ${{ steps.revision_repeat.outputs.changed }}
+        run: |
+          set -euo pipefail
+          [[ "$OLD_STATUS" == published && "$NEW_STATUS" == published && "$REV_STATUS" == published ]]
+          [[ "$REV_VERSION" == 0.0.6-r1 && "$REPEAT_PR" == "$REV_PR" && "$REPEAT_STATUS" == noop && "$REPEAT_CHANGED" == false ]]
+          remote="https://github.com/$SMOKE_OVERLAY.git"
+          verify_pr() {
+            local number="$1" head="$2" base="$3" expected="$4"
+            [[ "$number" =~ ^[1-9][0-9]*$ ]]
+            local tip
+            tip="$(git ls-remote --exit-code --refs "$remote" "refs/heads/$head" | cut -f1)"
+            gh api "repos/$SMOKE_OVERLAY/pulls/$number" |
+              jq -e --arg repo "$SMOKE_OVERLAY" --arg head "$head" --arg base "$base" --arg tip "$tip" \
+                '.state == "open" and .draft and .head.repo.full_name == $repo and .base.repo.full_name == $repo and .head.ref == $head and .base.ref == $base and .head.sha == $tip'
+            gh api --paginate --slurp "repos/$SMOKE_OVERLAY/pulls/$number/files" |
+              jq -e --arg expected "app-text/header-bin/header-bin-$expected.ebuild" \
+                'add | any(.filename == $expected and .status == "added") and all(.filename | startswith("app-text/header-bin/") or startswith("metadata/md5-cache/app-text/header-bin-"))'
+          }
+          verify_pr "$OLD_PR" "$OLD_BRANCH" main 0.0.5
+          verify_pr "$NEW_PR" "$NEW_BRANCH" "$OLD_BRANCH" 0.0.6
+          verify_pr "$REV_PR" "$REV_BRANCH" "$NEW_BRANCH" 0.0.6-r1
+          check_versions() {
+            local branch="$1"
+            shift
+            diff -u <(printf '%s\n' "$@" | sort) <(
+              gh api --method GET "repos/$SMOKE_OVERLAY/contents/app-text/header-bin" -f "ref=$branch" |
+                jq -r '.[] | select(.name | endswith(".ebuild")) | .name' | sort
+            )
+          }
+          check_versions "$OLD_BRANCH" header-bin-0.0.5.ebuild
+          check_versions "$NEW_BRANCH" header-bin-0.0.5.ebuild header-bin-0.0.6.ebuild
+          check_versions "$REV_BRANCH" header-bin-0.0.5.ebuild header-bin-0.0.6.ebuild header-bin-0.0.6-r1.ebuild
+          test "$(git ls-remote --exit-code --refs "$remote" refs/heads/main | cut -f1)" = "$ORIGINAL_MAIN"
+          printf 'Created and verified stacked version PRs #%s, #%s, #%s; main remained unchanged. Review PR CI independently.\n' "$OLD_PR" "$NEW_PR" "$REV_PR" | tee -a "$GITHUB_STEP_SUMMARY"
