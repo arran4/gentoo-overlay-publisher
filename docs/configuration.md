@@ -62,3 +62,7 @@ Use `repository.owner`, `repository.name` and optional `repository.branch` to se
 Set a commit author with `commit_author.name` and `commit_author.email`, and a commit message with `commit_msg_template`. Supported scalar placeholders are `{{ .ProjectName }}`, `{{ .Tag }}`, `{{ .Version }}` and `{{ .GentooVersion }}`. Custom templates, Git signing commands and SSH commands require a different workflow. Runtime credentials belong in Action secrets or CLI environment variables. Inline repository tokens and private keys are rejected. Set `skip_upload: true` to skip publication, or `skip_upload: auto` to skip prerelease publication.
 
 See the [configuration API](configuration-api.md) for in-memory inputs and provenance.
+
+### Binary package metadata
+
+Optional `slot` (default `0`), `restrict` (omitted by default; an explicit empty string clears it), `build_dependencies` (BDEPEND), `compile_dependencies` (DEPEND) and `runtime_dependencies` (RDEPEND) accept single-line Gentoo expressions. They are included in generated ebuilds and static metadata cache. Binary recipes explicitly skip configure and compile, even if a released archive contains a Makefile.
