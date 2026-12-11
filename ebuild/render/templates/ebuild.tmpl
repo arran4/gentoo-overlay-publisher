@@ -22,14 +22,32 @@ SRC_URI="
 "
 
 LICENSE="{{ escape .License }}"
-SLOT="0"
+SLOT="{{ escape .EffectiveSlot }}"
 KEYWORDS="{{ .Keywords }}"
 IUSE="{{ range $i, $flag := .UseFlags }}{{ if $i }} {{ end }}{{ $flag.Flag }}{{ end }}"
 
+{{- if .Restrict }}
+RESTRICT="{{ escape .EffectiveRestrict }}"
+{{- end }}
+{{- if .BuildDependencies }}
+BDEPEND="{{ escape .BuildDependencies }}"
+{{- end }}
+{{- if .CompileDependencies }}
+DEPEND="{{ escape .CompileDependencies }}"
+{{- end }}
+{{- if .RuntimeDependencies }}
+RDEPEND="{{ escape .RuntimeDependencies }}"
+{{- end }}
+
 S="${WORKDIR}"
 
+src_configure() { :; }
+src_compile() { :; }
+
 src_install() {
-{{- if .Plan }}
+{{- if .InstallScript "  " }}
 {{ .InstallScript "  " }}
+{{- else }}
+  :
 {{- end }}
 }

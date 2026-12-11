@@ -38,18 +38,42 @@ type Architecture struct {
 // an already reduced install program. It never performs archive selection or
 // config install-item resolution.
 type Ebuild struct {
-	Name        string
-	Description string
-	Homepage    string
-	License     string
-	Keywords    string
-	Archs       []Architecture
-	UseFlags    []config.UseFlag
-	Eclasses    []string
-	Plan        *ir.InstallProgram
+	Name                string
+	Slot                string
+	Restrict            *string
+	BuildDependencies   string
+	CompileDependencies string
+	RuntimeDependencies string
+	Description         string
+	Homepage            string
+	License             string
+	Keywords            string
+	Archs               []Architecture
+	UseFlags            []config.UseFlag
+	Eclasses            []string
+	Plan                *ir.InstallProgram
+}
+
+func (e Ebuild) EffectiveSlot() string {
+	if e.Slot == "" {
+		return "0"
+	}
+	return e.Slot
+}
+
+func (e Ebuild) EffectiveRestrict() string {
+	if e.Restrict == nil {
+		return ""
+	}
+	return *e.Restrict
 }
 
 func (e Ebuild) Validate() error {
+	for _, value := range []string{e.Slot, e.EffectiveRestrict(), e.BuildDependencies, e.CompileDependencies, e.RuntimeDependencies} {
+		if strings.ContainsAny(value, "\x00\r\n") {
+			return errors.New("metadata must be a single-line expression")
+		}
+	}
 	if strings.TrimSpace(e.Description) == "" {
 		return errors.New("gentoo description is required and cannot be empty")
 	}
@@ -150,14 +174,21 @@ func (e Ebuild) RenderMetaCache(content string) (string, error) {
 	}
 	hash := md5.Sum([]byte(content))
 	data := struct {
-		Description string
-		Homepage    string
-		IUSE        string
-		Keywords    string
-		License     string
-		SrcURI      string
-		MD5         string
+		Slot                string
+		Restrict            string
+		BuildDependencies   string
+		CompileDependencies string
+		RuntimeDependencies string
+		Description         string
+		Homepage            string
+		IUSE                string
+		Keywords            string
+		License             string
+		SrcURI              string
+		MD5                 string
 	}{
+		Slot: e.EffectiveSlot(), Restrict: e.EffectiveRestrict(), BuildDependencies: e.BuildDependencies,
+		CompileDependencies: e.CompileDependencies, RuntimeDependencies: e.RuntimeDependencies,
 		Description: e.Description, Homepage: e.Homepage, IUSE: strings.Join(e.SortedUseFlags(), " "),
 		Keywords: e.Keywords, License: e.License, SrcURI: strings.Join(e.FormattedSrcURIs(), " "), MD5: hex.EncodeToString(hash[:]),
 	}
