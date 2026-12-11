@@ -98,6 +98,8 @@ func Generate(policy config.Resolved, published release.Release, version string,
 	}
 
 	build := Ebuild{
+		Slot: policy.Slot, Restrict: policy.Restrict, BuildDependencies: policy.BuildDependencies,
+		CompileDependencies: policy.CompileDependencies, RuntimeDependencies: policy.RuntimeDependencies,
 		Name: policy.Name, Description: policy.Description, Homepage: policy.Homepage, License: policy.License,
 		Keywords: strings.Join(keywords, " "), Archs: architectures, UseFlags: useFlags(policy),
 		Eclasses: uniqueEclasses(policy.Eclasses), Plan: plan,

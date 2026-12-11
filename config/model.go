@@ -44,6 +44,11 @@ type MetadataPolicy struct {
 }
 
 type InstallPolicy struct {
+	Slot                string        `yaml:"slot,omitempty" json:"slot,omitempty"`
+	Restrict            *string       `yaml:"restrict,omitempty" json:"restrict,omitempty"`
+	BuildDependencies   string        `yaml:"build_dependencies,omitempty" json:"build_dependencies,omitempty"`
+	CompileDependencies string        `yaml:"compile_dependencies,omitempty" json:"compile_dependencies,omitempty"`
+	RuntimeDependencies string        `yaml:"runtime_dependencies,omitempty" json:"runtime_dependencies,omitempty"`
 	Files               []PackageFile `yaml:"files,omitempty" json:"files,omitempty"`
 	SkipFilesValidation bool          `yaml:"skip_files_validation,omitempty" json:"skip_files_validation,omitempty"`
 	Bindir              string        `yaml:"bindir,omitempty" json:"bindir,omitempty"`
