@@ -1,0 +1,141 @@
+package goreleaser
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io/fs"
+	"path"
+	"regexp"
+	"strings"
+
+	"github.com/arran4/gentoo-overlay-publisher/config"
+	"gopkg.in/yaml.v3"
+)
+
+// SourceFile is a file read at an immutable commit. The reader must use the
+// producer repository already verified by the release resolver.
+type SourceFile struct {
+	Commit string
+	Data   []byte
+}
+
+// ConfigSource reads from the producer repository at the requested commit.
+// Missing files return fs.ErrNotExist, which permits auto-discovery fallback.
+type ConfigSource interface {
+	ReadReleaseFile(ctx context.Context, commit, name string) (SourceFile, error)
+}
+
+type Config struct {
+	Path    string
+	Commit  string
+	Overlay config.Layer
+	Hints   Hints
+}
+
+// Hints only describe expected published artifacts. They do not establish
+// release identity or replace validation of the actual archives.
+type Hints struct {
+	ProjectName string        `yaml:"project_name"`
+	Dist        string        `yaml:"dist"`
+	Builds      []BuildHint   `yaml:"builds"`
+	Archives    []ArchiveHint `yaml:"archives"`
+	Release     ReleaseHint   `yaml:"release"`
+}
+
+type BuildHint struct {
+	ID      string   `yaml:"id"`
+	Binary  string   `yaml:"binary"`
+	GOOS    []string `yaml:"goos"`
+	GOARCH  []string `yaml:"goarch"`
+	Targets []string `yaml:"targets"`
+}
+
+type ArchiveHint struct {
+	ID                   string          `yaml:"id"`
+	IDs                  []string        `yaml:"ids"`
+	Builds               []string        `yaml:"builds"`
+	NameTemplate         string          `yaml:"name_template"`
+	Formats              config.Keywords `yaml:"formats"`
+	Format               string          `yaml:"format"`
+	FormatOverrides      []FormatHint    `yaml:"format_overrides"`
+	WrapInDirectory      string          `yaml:"wrap_in_directory"`
+	StripBinaryDirectory bool            `yaml:"strip_binary_directory"`
+	Meta                 bool            `yaml:"meta"`
+}
+
+type FormatHint struct {
+	GOOS    string          `yaml:"goos"`
+	Formats config.Keywords `yaml:"formats"`
+	Format  string          `yaml:"format"`
+}
+
+type ReleaseHint struct {
+	GitHub RepositoryHint `yaml:"github"`
+	IDs    []string       `yaml:"ids"`
+}
+
+type RepositoryHint struct {
+	Owner string `yaml:"owner"`
+	Name  string `yaml:"name"`
+}
+
+var commitID = regexp.MustCompile(`^[a-fA-F0-9]{40}$`)
+
+// ReadConfig discovers source configuration at the verified release commit.
+// An empty mode uses auto discovery. Mode accepts auto, none or a relative path.
+func ReadConfig(ctx context.Context, from ConfigSource, commit, mode string) (Config, error) {
+	if mode == "none" {
+		return Config{}, nil
+	}
+	if !commitID.MatchString(commit) {
+		return Config{}, fmt.Errorf("GoReleaser config requires a verified release commit")
+	}
+	if from == nil {
+		return Config{}, fmt.Errorf("GoReleaser config requires a source repository reader")
+	}
+
+	candidates := []string{".goreleaser.yaml", ".goreleaser.yml"}
+	auto := mode == "" || mode == "auto"
+	if !auto {
+		if !fs.ValidPath(mode) || mode == "." || strings.ContainsAny(mode, "\\:\x00\r\n") || path.Clean(mode) != mode {
+			return Config{}, fmt.Errorf("GoReleaser config path must be relative to the source repository")
+		}
+		candidates = []string{mode}
+	}
+
+	var selected Config
+	var data []byte
+	for _, name := range candidates {
+		file, err := from.ReadReleaseFile(ctx, commit, name)
+		if errors.Is(err, fs.ErrNotExist) {
+			if auto {
+				continue
+			}
+			return Config{}, fmt.Errorf("GoReleaser config not found at the release commit")
+		}
+		if err != nil {
+			return Config{}, fmt.Errorf("could not read GoReleaser config at the release commit")
+		}
+		if !strings.EqualFold(file.Commit, commit) {
+			return Config{}, fmt.Errorf("GoReleaser config came from a different commit than the published release")
+		}
+		if selected.Path != "" {
+			return Config{}, fmt.Errorf("both .goreleaser.yaml and .goreleaser.yml exist at the release commit; select one explicitly")
+		}
+		selected = Config{Path: name, Commit: commit}
+		data = file.Data
+	}
+	if selected.Path == "" {
+		return Config{}, nil
+	}
+	layer, err := config.ParseGoReleaserStanza(selected.Path+"@"+commit, data)
+	if err != nil {
+		return Config{}, err
+	}
+	selected.Overlay = layer
+	if err := yaml.Unmarshal(data, &selected.Hints); err != nil {
+		return Config{}, fmt.Errorf("GoReleaser config has malformed archive discovery hints")
+	}
+	return selected, nil
+}
