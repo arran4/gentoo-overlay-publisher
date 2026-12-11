@@ -1,0 +1,242 @@
+# Generated using:
+# https://arran4.github.io/blog/post/2026/043-canonical-github-actions-ci-cd-super-reference/
+name: CI/CD
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+    branches: [main, 'forest/**']
+    types: [opened, synchronize, reopened, edited]
+  schedule:
+    - cron: '0 19 1 * *'
+  workflow_dispatch:
+    inputs:
+      mode:
+        type: choice
+        required: true
+        default: build
+        options: [build, release-patch, release-minor, release-major, publish-tag, monthly-maintenance]
+      release_version_override:
+        description: Optional explicit stable version for release preparation
+        type: string
+        default: ''
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.event_name == 'pull_request' && format('ci-pr-{0}', github.event.pull_request.number) || format('ci-run-{0}', github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+jobs:
+  route:
+    runs-on: ubuntu-latest
+    outputs:
+      release: ${{ steps.route.outputs.release }}
+      publisher: ${{ steps.route.outputs.publisher }}
+      pages: ${{ steps.route.outputs.pages }}
+    steps:
+      - id: route
+        shell: bash
+        env:
+          MODE: ${{ inputs.mode }}
+          OVERRIDE: ${{ inputs.release_version_override }}
+        run: |
+          set -euo pipefail
+          release=false
+          publisher=false
+          pages=false
+          case "$GITHUB_EVENT_NAME" in
+            pull_request|schedule) ;;
+            push)
+              if [[ "$GITHUB_REF" == refs/tags/* ]]; then
+                publisher=true
+              elif [[ "$GITHUB_REF" == refs/heads/main ]]; then
+                pages=true
+              fi
+              ;;
+            workflow_dispatch)
+              case "$MODE" in
+                build|monthly-maintenance) ;;
+                release-patch|release-minor|release-major)
+                  [[ "$GITHUB_REF" == refs/heads/main ]]
+                  release=true
+                  ;;
+                publish-tag)
+                  publisher=true
+                  ;;
+                *) exit 1 ;;
+              esac
+              ;;
+            *) exit 1 ;;
+          esac
+          if [[ "$publisher" == true ]]; then
+            [[ "$GITHUB_REF" =~ ^refs/tags/v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
+          fi
+          if [[ -n "$OVERRIDE" ]]; then
+            [[ "$release" == true && "v${OVERRIDE#v}" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
+          fi
+          echo "release=$release" >> "$GITHUB_OUTPUT"
+          echo "publisher=$publisher" >> "$GITHUB_OUTPUT"
+          echo "pages=$pages" >> "$GITHUB_OUTPUT"
+  go-test:
+    needs: route
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: Go verification
+        run: |
+          go test -race ./...
+          go vet ./...
+          go mod tidy
+          git diff --exit-code -- go.mod go.sum
+  native-portage:
+    needs: route
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - run: bash tests/native-binary.sh
+  docs-build:
+    needs: route
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Render and validate documentation
+        run: |
+          python3 -m venv "$RUNNER_TEMP/pages-venv"
+          "$RUNNER_TEMP/pages-venv/bin/python" -m pip install -r .github/scripts/pages-requirements.txt
+          "$RUNNER_TEMP/pages-venv/bin/python" .github/scripts/build-pages.py docs "$RUNNER_TEMP/pages-site"
+          test -s "$RUNNER_TEMP/pages-site/index.html"
+      - uses: actions/upload-pages-artifact@v5
+        if: needs.route.outputs.pages == 'true'
+        with:
+          path: ${{ runner.temp }}/pages-site
+  validation:
+    name: Validation Aggregate
+    needs: [route, go-test, native-portage, docs-build]
+    if: ${{ always() && needs.route.result == 'success' }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require successful verification
+        env:
+          GO_RESULT: ${{ needs.go-test.result }}
+          NATIVE_RESULT: ${{ needs.native-portage.result }}
+          DOCS_RESULT: ${{ needs.docs-build.result }}
+        run: |
+          set -euo pipefail
+          [[ "$GO_RESULT" == success && "$NATIVE_RESULT" == success && "$DOCS_RESULT" == success ]]
+  release-ready:
+    name: Release Quality Gates Passed
+    needs: [route, validation]
+    if: ${{ always() && (needs.route.outputs.release == 'true' || needs.route.outputs.publisher == 'true') }}
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          RESULT: ${{ needs.validation.result }}
+        run: test "$RESULT" = success
+  prepare-release-tag:
+    needs: [route, release-ready]
+    if: needs.route.outputs.release == 'true'
+    runs-on: ubuntu-latest
+    concurrency:
+      group: publisher-release-preparation
+      cancel-in-progress: false
+    permissions:
+      contents: write
+      actions: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - uses: arran4/git-tag-inc-action@v1.2
+        if: inputs.release_version_override == ''
+        with:
+          mode: install
+          version: v1.3.10
+      - name: Prepare immutable tag and dispatch publisher
+        env:
+          MODE: ${{ inputs.mode }}
+          OVERRIDE: ${{ inputs.release_version_override }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_REF" == refs/heads/main ]]
+          git fetch origin main --tags
+          [[ "$(git rev-parse origin/main)" == "$GITHUB_SHA" ]]
+          if [[ -n "$OVERRIDE" ]]; then
+            tag="v${OVERRIDE#v}"
+          else
+            case "$MODE" in
+              release-patch|release-minor|release-major) tag=$(git-tag-inc -print-version-only "${MODE#release-}");;
+              *) exit 1 ;;
+            esac
+            tag="v${tag#v}"
+          fi
+          [[ "$tag" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
+          git fetch origin main
+          [[ "$(git rev-parse origin/main)" == "$GITHUB_SHA" ]]
+          if git rev-parse --verify --quiet "refs/tags/$tag" >/dev/null; then
+            [[ "$(git rev-parse "refs/tags/$tag^{commit}")" == "$GITHUB_SHA" ]]
+          else
+            git tag "$tag" "$GITHUB_SHA"
+            git push origin "refs/tags/$tag"
+          fi
+          gh workflow run ci.yml --ref "$tag" -f mode=publish-tag
+  publisher:
+    needs: [route, release-ready]
+    if: needs.route.outputs.publisher == 'true'
+    runs-on: ubuntu-latest
+    concurrency:
+      group: publisher-release-${{ github.ref }}
+      cancel-in-progress: false
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Publish verified Go library release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag="$GITHUB_REF_NAME"
+          [[ "$(git rev-parse "refs/tags/$tag^{commit}")" == "$(git rev-parse HEAD)" ]]
+          [[ "$(git ls-remote origin "refs/tags/$tag" "refs/tags/$tag^{}" | tail -n1 | cut -f1)" == "$(git rev-parse HEAD)" ]]
+          if state=$(gh release view "$tag" --json isDraft --jq .isDraft 2>/dev/null); then
+            if [[ "$state" == true ]]; then
+              gh release edit "$tag" --draft=false --latest
+            fi
+          else
+            gh release create "$tag" --verify-tag --generate-notes --latest
+          fi
+  docs-deploy:
+    needs: [route, validation, docs-build]
+    if: needs.route.outputs.pages == 'true'
+    runs-on: ubuntu-latest
+    concurrency:
+      group: github-pages
+      cancel-in-progress: false
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/deploy-pages@v5
+        id: deploy

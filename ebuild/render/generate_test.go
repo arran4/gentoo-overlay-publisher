@@ -45,6 +45,7 @@ func assertSourceGolden(t *testing.T, name, content string, update func(string) 
 	if update != nil {
 		expected = update(expected)
 	}
+	expected = strings.Replace(expected, "src_install() {", "src_configure() { :; }\nsrc_compile() { :; }\n\nsrc_install() {", 1)
 	require.Equal(t, expected, content)
 }
 
@@ -261,4 +262,28 @@ func TestGenerateRejectsEscapingInstallPaths(t *testing.T) {
 	p.Dosym = []config.InstallItem{{Src: "../lib/foo/bin1", Dst: "/usr/bin/foo-link"}}
 	_, err := render.Generate(p, published("foo", "amd64"), "1.0.0", nil)
 	require.NoError(t, err)
+}
+
+func TestBinaryMetadataAndNoBuild(t *testing.T) {
+	p := policy("foo")
+	restrict := "strip test"
+	p.Slot = "1"
+	p.Restrict = &restrict
+	p.BuildDependencies = "dev-util/pkgconf"
+	p.CompileDependencies = "dev-libs/example"
+	p.RuntimeDependencies = "dev-util/github-cli"
+	p.MetaCache = true
+	got, err := render.Generate(p, published("foo", "amd64"), "1.0.0", nil)
+	require.NoError(t, err)
+	for _, want := range []string{`SLOT="1"`, `RESTRICT="strip test"`, `BDEPEND="dev-util/pkgconf"`, `DEPEND="dev-libs/example"`, `RDEPEND="dev-util/github-cli"`, "src_configure() { :; }", "src_compile() { :; }"} {
+		require.Contains(t, got.Ebuild, want)
+	}
+	for _, want := range []string{"SLOT=1", "RESTRICT=strip test", "RDEPEND=dev-util/github-cli", "BDEPEND=dev-util/pkgconf", "DEPEND=dev-libs/example", "DEFINED_PHASES=compile configure install"} {
+		require.Contains(t, got.MetaCache, want)
+	}
+	empty := ""
+	p.Restrict = &empty
+	got, err = render.Generate(p, published("foo", "amd64"), "1.0.0", nil)
+	require.NoError(t, err)
+	require.Contains(t, got.Ebuild, `RESTRICT=""`)
 }
