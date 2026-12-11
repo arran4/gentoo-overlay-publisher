@@ -2,7 +2,7 @@
 set -euo pipefail
 root=$(mktemp -d)
 container="publisher-smoke-${GITHUB_RUN_ID:-$$}-${GITHUB_RUN_ATTEMPT:-0}"
-trap 'docker rm -v "$container" >/dev/null 2>&1 || true; rm -rf "$root"' EXIT
+trap 'docker rm -v "$container" >/dev/null 2>&1 || true; sudo rm -rf -- "$root"' EXIT
 overlay="$root/overlay"
 distfiles="$root/distfiles"
 mkdir -p "$overlay"/{metadata,profiles} "$distfiles" "$root/archive"
