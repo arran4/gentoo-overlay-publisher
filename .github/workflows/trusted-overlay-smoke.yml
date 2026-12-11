@@ -1,0 +1,302 @@
+name: Trusted overlay publication smoke
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: trusted-overlay-publication-smoke
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: github.repository == 'arran4/gentoo-overlay-publisher' && github.ref == 'refs/heads/main'
+    name: Verify PR creation from dist and both no-op reruns
+    environment: overlay-smoke
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      SMOKE_OVERLAY: arran4/gentoo-overlay-publisher-smoke-overlay
+    steps:
+      - name: Check out the published producer ref
+        uses: actions/checkout@v6
+        with:
+          repository: arran4/header
+          ref: refs/tags/v0.0.6
+          persist-credentials: false
+      - name: Check out the reviewed publisher
+        uses: actions/checkout@v6
+        with:
+          path: .overlay-publisher
+          persist-credentials: false
+      - name: Prepare matching GoReleaser dist evidence
+        shell: bash
+        run: bash .overlay-publisher/.github/scripts/header-dist-fixture.sh dist "$(git rev-parse HEAD)"
+      - name: Verify a fresh smoke review branch
+        id: target
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.SMOKE_OVERLAY_TOKEN }}
+        run: |
+          set -euo pipefail
+          branch="gentoo-overlay-publisher/smoke/$GITHUB_RUN_ID"
+          remote="https://github.com/$SMOKE_OVERLAY.git"
+          base="$(git ls-remote --exit-code --refs "$remote" refs/heads/main | cut -f1)"
+          existing="$(git ls-remote --refs "$remote" "refs/heads/$branch")"
+          if [[ -n "$existing" ]]; then
+            printf 'Smoke branch %s already exists. Start a new workflow dispatch for a fresh PR.\n' "$branch" >&2
+            exit 1
+          fi
+          gh api --method GET "repos/$SMOKE_OVERLAY/pulls" -f state=all -f "head=arran4:$branch" |
+            jq -e 'type == "array" and length == 0' > /dev/null
+          printf 'branch=%s\nbase=%s\n' "$branch" "$base" >> "$GITHUB_OUTPUT"
+      - name: Publish from matching dist evidence
+        id: first
+        uses: ./.overlay-publisher
+        with:
+          source-repository: arran4/header
+          overlay-repository: ${{ env.SMOKE_OVERLAY }}
+          package: app-text/header-bin
+          license: MIT
+          branch: ${{ steps.target.outputs.branch }}
+          draft: 'true'
+          token: ${{ secrets.SMOKE_OVERLAY_TOKEN }}
+      - name: Confirm publication and record the review branch tip
+        id: review
+        shell: bash
+        env:
+          EXPECTED_BRANCH: ${{ steps.target.outputs.branch }}
+          FIRST_BRANCH: ${{ steps.first.outputs.branch }}
+          FIRST_STATUS: ${{ steps.first.outputs.status }}
+          FIRST_CHANGED: ${{ steps.first.outputs.changed }}
+        run: |
+          set -euo pipefail
+          [[ "$FIRST_STATUS" == published && "$FIRST_CHANGED" == true && "$FIRST_BRANCH" == "$EXPECTED_BRANCH" ]]
+          sha="$(git ls-remote --exit-code --refs "https://github.com/$SMOKE_OVERLAY.git" "refs/heads/$EXPECTED_BRANCH" | cut -f1)"
+          printf 'sha=%s\n' "$sha" >> "$GITHUB_OUTPUT"
+      - name: Repeat with an explicit historical tag
+        id: repeat
+        uses: ./.overlay-publisher
+        with:
+          source-repository: arran4/header
+          source: github-release
+          tag: v0.0.6
+          overlay-repository: ${{ env.SMOKE_OVERLAY }}
+          package: app-text/header-bin
+          license: MIT
+          branch: ${{ steps.target.outputs.branch }}
+          draft: 'true'
+          token: ${{ secrets.SMOKE_OVERLAY_TOKEN }}
+      - name: Repeat with a release event fixture and no dist or tag
+        id: event
+        shell: bash
+        working-directory: .overlay-publisher
+        env:
+          PUBLISHER_OVERLAY: ${{ env.SMOKE_OVERLAY }}
+          PUBLISHER_PACKAGE: app-text/header-bin
+          PUBLISHER_LICENSE: MIT
+          PUBLISHER_BRANCH: ${{ steps.target.outputs.branch }}
+          PUBLISHER_DRAFT: 'true'
+          GENTOO_OVERLAY_TOKEN: ${{ secrets.SMOKE_OVERLAY_TOKEN }}
+          GENTOO_SOURCE_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          executable="$(mktemp "$RUNNER_TEMP/gentoo-overlay-publisher.XXXXXX")"
+          trap 'rm -f -- "$executable"' EXIT
+          env -u GENTOO_OVERLAY_TOKEN -u GENTOO_SOURCE_TOKEN \
+            go build -trimpath -o "$executable" ./cmd/gentoo-overlay-publisher
+          PUBLISHER_EXECUTABLE="$executable" bash .github/scripts/header-release-event-fixture.sh
+      - name: Verify the new PR, both no-ops and unchanged refs
+        shell: bash
+        env:
+          EXPECTED_BASE: ${{ steps.target.outputs.base }}
+          EXPECTED_BRANCH: ${{ steps.target.outputs.branch }}
+          EXPECTED_REVIEW: ${{ steps.review.outputs.sha }}
+          FIRST_PR: ${{ steps.first.outputs.pull-request-url }}
+          FIRST_NUMBER: ${{ steps.first.outputs.pull-request-number }}
+          FIRST_TAG: ${{ steps.first.outputs.resolved-tag }}
+          FIRST_TAG_SOURCE: ${{ steps.first.outputs.tag-source }}
+          REPEAT_PR: ${{ steps.repeat.outputs.pull-request-url }}
+          REPEAT_BRANCH: ${{ steps.repeat.outputs.branch }}
+          REPEAT_TAG: ${{ steps.repeat.outputs.resolved-tag }}
+          REPEAT_TAG_SOURCE: ${{ steps.repeat.outputs.tag-source }}
+          GH_TOKEN: ${{ secrets.SMOKE_OVERLAY_TOKEN }}
+          REPEAT_STATUS: ${{ steps.repeat.outputs.status }}
+          REPEAT_CHANGED: ${{ steps.repeat.outputs.changed }}
+          EVENT_PR: ${{ steps.event.outputs.pull-request-url }}
+          EVENT_BRANCH: ${{ steps.event.outputs.branch }}
+          EVENT_TAG: ${{ steps.event.outputs.resolved-tag }}
+          EVENT_TAG_SOURCE: ${{ steps.event.outputs.tag-source }}
+          EVENT_STATUS: ${{ steps.event.outputs.status }}
+          EVENT_CHANGED: ${{ steps.event.outputs.changed }}
+        run: |
+          set -euo pipefail
+          [[ "$FIRST_NUMBER" =~ ^[1-9][0-9]*$ && "$FIRST_PR" == "https://github.com/$SMOKE_OVERLAY/pull/$FIRST_NUMBER" ]]
+          [[ "$FIRST_PR" == "$REPEAT_PR" && "$REPEAT_BRANCH" == "$EXPECTED_BRANCH" ]]
+          [[ "$FIRST_TAG" == v0.0.6 && "$FIRST_TAG_SOURCE" == "GoReleaser metadata" ]]
+          [[ "$REPEAT_TAG" == "$FIRST_TAG" && "$REPEAT_TAG_SOURCE" == explicit ]]
+          [[ "$REPEAT_STATUS" == noop && "$REPEAT_CHANGED" == false ]]
+          [[ "$EVENT_PR" == "$FIRST_PR" && "$EVENT_BRANCH" == "$EXPECTED_BRANCH" ]]
+          [[ "$EVENT_TAG" == "$FIRST_TAG" && "$EVENT_TAG_SOURCE" == "release event" ]]
+          [[ "$EVENT_STATUS" == noop && "$EVENT_CHANGED" == false ]]
+          remote="https://github.com/$SMOKE_OVERLAY.git"
+          tip="$(git ls-remote --exit-code --refs "$remote" "refs/heads/$EXPECTED_BRANCH" | cut -f1)"
+          test "$tip" = "$EXPECTED_REVIEW"
+          gh api --method GET --paginate --slurp "repos/$SMOKE_OVERLAY/pulls" \
+            -f state=all -f "head=arran4:$EXPECTED_BRANCH" |
+            jq -e --arg overlay "$SMOKE_OVERLAY" --arg branch "$EXPECTED_BRANCH" --arg sha "$tip" \
+              --arg base "$EXPECTED_BASE" --arg url "$FIRST_PR" \
+              --arg marker '<!-- Gentoo-Overlay-Publisher: app-text/header-bin arran4/header v0.0.6 -->' \
+              'add | length == 1 and (.[0] |
+                .html_url == $url and .state == "open" and .draft == true and
+                .head.repo.full_name == $overlay and .head.ref == $branch and .head.sha == $sha and
+                .base.repo.full_name == $overlay and .base.ref == "main" and .base.sha == $base and
+                (.body | split("\n") | index($marker) != null))' > /dev/null
+          gh api --paginate --slurp "repos/$SMOKE_OVERLAY/pulls/$FIRST_NUMBER/files" |
+            jq -e 'add |
+              any(.filename == "app-text/header-bin/header-bin-0.0.6.ebuild" and .status == "added") and
+              any(.filename == "app-text/header-bin/Manifest" and .status == "added") and
+              all(.filename | startswith("app-text/header-bin/") or . == "metadata/md5-cache/app-text/header-bin-0.0.6")' \
+              > /dev/null
+          base="$(git ls-remote --exit-code --refs "$remote" refs/heads/main | cut -f1)"
+          test "$base" = "$EXPECTED_BASE"
+          printf 'Created draft PR %s at %s and verified historical and release-event no-ops. Default branch stayed at %s.\n' \
+            "$FIRST_PR" "$tip" "$base" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Prepare version-sequence branches and policy
+        id: sequence
+        shell: bash
+        run: |
+          set -euo pipefail
+          prefix="gentoo-overlay-publisher/smoke/$GITHUB_RUN_ID/sequence"
+          printf 'old=%s\nnew=%s\nrevision=%s\n' "$prefix/v005" "$prefix/v006" "$prefix/v006-r1" >> "$GITHUB_OUTPUT"
+          cat > "$RUNNER_TEMP/smoke-sequence.yaml" <<'YAML'
+          version: 1
+          gentoo_overlays:
+            - name: header
+              category: app-text
+              maintainers:
+                - type: person
+                  name: Arran Ubels
+                  email: gentoo@arran4.com
+          YAML
+          cp "$RUNNER_TEMP/smoke-sequence.yaml" "$RUNNER_TEMP/smoke-revision.yaml"
+          printf '    description: Smoke test revised package description\n' >> "$RUNNER_TEMP/smoke-revision.yaml"
+
+      - name: Publish oldest release to its own remote test PR
+        id: oldest
+        uses: ./.overlay-publisher
+        with:
+          source-repository: arran4/header
+          source: github-release
+          tag: v0.0.5
+          overlay-repository: ${{ env.SMOKE_OVERLAY }}
+          package: app-text/header-bin
+          license: MIT
+          config: ${{ runner.temp }}/smoke-sequence.yaml
+          base: main
+          branch: ${{ steps.sequence.outputs.old }}
+          draft: 'true'
+          token: ${{ secrets.SMOKE_OVERLAY_TOKEN }}
+
+      - name: Publish newer release against the preceding test branch
+        id: newer
+        uses: ./.overlay-publisher
+        with:
+          source-repository: arran4/header
+          source: github-release
+          tag: v0.0.6
+          overlay-repository: ${{ env.SMOKE_OVERLAY }}
+          package: app-text/header-bin
+          license: MIT
+          config: ${{ runner.temp }}/smoke-sequence.yaml
+          base: ${{ steps.sequence.outputs.old }}
+          branch: ${{ steps.sequence.outputs.new }}
+          draft: 'true'
+          token: ${{ secrets.SMOKE_OVERLAY_TOKEN }}
+
+      - name: Publish a changed revision against the newer test branch
+        id: revision
+        uses: ./.overlay-publisher
+        with:
+          source-repository: arran4/header
+          source: github-release
+          tag: v0.0.6
+          overlay-repository: ${{ env.SMOKE_OVERLAY }}
+          package: app-text/header-bin
+          license: MIT
+          config: ${{ runner.temp }}/smoke-revision.yaml
+          base: ${{ steps.sequence.outputs.new }}
+          branch: ${{ steps.sequence.outputs.revision }}
+          draft: 'true'
+          token: ${{ secrets.SMOKE_OVERLAY_TOKEN }}
+
+      - name: Repeat the revision publication
+        id: revision_repeat
+        uses: ./.overlay-publisher
+        with:
+          source-repository: arran4/header
+          source: github-release
+          tag: v0.0.6
+          overlay-repository: ${{ env.SMOKE_OVERLAY }}
+          package: app-text/header-bin
+          license: MIT
+          config: ${{ runner.temp }}/smoke-revision.yaml
+          base: ${{ steps.sequence.outputs.new }}
+          branch: ${{ steps.sequence.outputs.revision }}
+          draft: 'true'
+          token: ${{ secrets.SMOKE_OVERLAY_TOKEN }}
+
+      - name: Verify all remote PRs and cumulative ebuild versions
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.SMOKE_OVERLAY_TOKEN }}
+          ORIGINAL_MAIN: ${{ steps.target.outputs.base }}
+          OLD_BRANCH: ${{ steps.sequence.outputs.old }}
+          NEW_BRANCH: ${{ steps.sequence.outputs.new }}
+          REV_BRANCH: ${{ steps.sequence.outputs.revision }}
+          OLD_PR: ${{ steps.oldest.outputs.pull-request-number }}
+          NEW_PR: ${{ steps.newer.outputs.pull-request-number }}
+          REV_PR: ${{ steps.revision.outputs.pull-request-number }}
+          OLD_STATUS: ${{ steps.oldest.outputs.status }}
+          NEW_STATUS: ${{ steps.newer.outputs.status }}
+          REV_STATUS: ${{ steps.revision.outputs.status }}
+          REV_VERSION: ${{ steps.revision.outputs.resolved-version }}
+          REPEAT_PR: ${{ steps.revision_repeat.outputs.pull-request-number }}
+          REPEAT_STATUS: ${{ steps.revision_repeat.outputs.status }}
+          REPEAT_CHANGED: ${{ steps.revision_repeat.outputs.changed }}
+        run: |
+          set -euo pipefail
+          [[ "$OLD_STATUS" == published && "$NEW_STATUS" == published && "$REV_STATUS" == published ]]
+          [[ "$REV_VERSION" == 0.0.6-r1 && "$REPEAT_PR" == "$REV_PR" && "$REPEAT_STATUS" == noop && "$REPEAT_CHANGED" == false ]]
+          remote="https://github.com/$SMOKE_OVERLAY.git"
+          verify_pr() {
+            local number="$1" head="$2" base="$3" expected="$4"
+            [[ "$number" =~ ^[1-9][0-9]*$ ]]
+            local tip
+            tip="$(git ls-remote --exit-code --refs "$remote" "refs/heads/$head" | cut -f1)"
+            gh api "repos/$SMOKE_OVERLAY/pulls/$number" |
+              jq -e --arg repo "$SMOKE_OVERLAY" --arg head "$head" --arg base "$base" --arg tip "$tip" \
+                '.state == "open" and .draft and .head.repo.full_name == $repo and .base.repo.full_name == $repo and .head.ref == $head and .base.ref == $base and .head.sha == $tip'
+            gh api --paginate --slurp "repos/$SMOKE_OVERLAY/pulls/$number/files" |
+              jq -e --arg expected "app-text/header-bin/header-bin-$expected.ebuild" \
+                'add | any(.filename == $expected and .status == "added") and all(.filename | startswith("app-text/header-bin/") or startswith("metadata/md5-cache/app-text/header-bin-"))'
+          }
+          verify_pr "$OLD_PR" "$OLD_BRANCH" main 0.0.5
+          verify_pr "$NEW_PR" "$NEW_BRANCH" "$OLD_BRANCH" 0.0.6
+          verify_pr "$REV_PR" "$REV_BRANCH" "$NEW_BRANCH" 0.0.6-r1
+          check_versions() {
+            local branch="$1"
+            shift
+            diff -u <(printf '%s\n' "$@" | sort) <(
+              gh api --method GET "repos/$SMOKE_OVERLAY/contents/app-text/header-bin" -f "ref=$branch" |
+                jq -r '.[] | select(.name | endswith(".ebuild")) | .name' | sort
+            )
+          }
+          check_versions "$OLD_BRANCH" header-bin-0.0.5.ebuild
+          check_versions "$NEW_BRANCH" header-bin-0.0.5.ebuild header-bin-0.0.6.ebuild
+          check_versions "$REV_BRANCH" header-bin-0.0.5.ebuild header-bin-0.0.6.ebuild header-bin-0.0.6-r1.ebuild
+          test "$(git ls-remote --exit-code --refs "$remote" refs/heads/main | cut -f1)" = "$ORIGINAL_MAIN"
+          printf 'Created and verified stacked version PRs #%s, #%s, #%s; main remained unchanged. Review PR CI independently.\n' "$OLD_PR" "$NEW_PR" "$REV_PR" | tee -a "$GITHUB_STEP_SUMMARY"
