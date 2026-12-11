@@ -1,0 +1,14 @@
+{{if .BuildDependencies}}BDEPEND={{ .BuildDependencies }}
+{{end}}DEFINED_PHASES=compile configure install
+{{if .CompileDependencies}}DEPEND={{ .CompileDependencies }}
+{{end}}DESCRIPTION={{ .Description }}
+EAPI=8
+HOMEPAGE={{ .Homepage }}
+IUSE={{ .IUSE }}
+KEYWORDS={{ .Keywords }}
+LICENSE={{ .License }}
+{{if .RuntimeDependencies}}RDEPEND={{ .RuntimeDependencies }}
+{{end}}RESTRICT={{ .Restrict }}
+SLOT={{ .Slot }}
+SRC_URI={{ .SrcURI }}
+_md5_={{ .MD5 }}
