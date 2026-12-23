@@ -78,6 +78,8 @@ doman:
 
 `files` accepts `glob` and optional `name_template` to add trusted files from the release source tree to the overlay package. `extra_install` adds trusted Bash to the generated ebuild, which runs during installation in Portage. The publisher does not execute it during planning.
 
+Use `generated_notice` to replace the first generated comment line with your own notice, or set it to `""` to omit that line. The default remains the publisher's generated-file notice. Custom text must be a single line; the renderer adds the comment prefix. The notice is not package ownership evidence: a caller using custom or omitted notices should supply verified distfile ownership when applying retention.
+
 ## Repository and credentials
 
 Use `repository.owner`, `repository.name` and optional `repository.branch` to select the review destination. Set `repository.pull_request.base.owner`, `name` and `branch` for a different base. The pull request must be enabled and defaults to draft. A compatible GitHub URL can also be supplied as `repository.git.url`.
