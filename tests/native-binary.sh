@@ -17,7 +17,9 @@ chmod +x "$root/archive/publisher-smoke"
 printf '%s\n' 'all:' $'\tfalse' > "$root/archive/Makefile"
 printf '%s\n' '#!/bin/sh' 'exit 1' > "$root/archive/configure"
 chmod +x "$root/archive/configure"
-tar -C "$root/archive" -czf "$distfiles/publisher-smoke_1.0.0_linux_amd64.tar.gz" publisher-smoke Makefile configure
+printf "%s\n" "root documentation" > "$root/archive/README"
+printf "%s\n" "example documentation" > "$root/archive/example.conf"
+tar -C "$root/archive" -czf "$distfiles/publisher-smoke_1.0.0_linux_amd64.tar.gz" publisher-smoke Makefile configure README example.conf
 stage3=gentoo/stage3@sha256:b49a69efcf22e141a2cc5e6a08fe75d651463d8ecec0ec055c2da4b97056ec89
 portage=gentoo/portage@sha256:ba123797c5c0f8b5c3de0af4cddbaf5878e9d277161dbdb45e740c7d449f7058
 docker create --name "$container" -v /var/db/repos/gentoo "$portage" /bin/true >/dev/null
@@ -33,4 +35,6 @@ docker run --rm --volumes-from "$container:ro" \
     ebuild /var/db/repos/smoke/app-misc/publisher-smoke-bin/publisher-smoke-bin-1.0.0.ebuild manifest
     emerge --color=n --ask=n --oneshot "=app-misc/publisher-smoke-bin-1.0.0::publisher-smoke"
     /usr/bin/publisher-smoke | grep -Fx "publisher binary smoke"
+    test -f /usr/share/doc/publisher-smoke-bin-1.0.0/README.bz2 || test -f /usr/share/doc/publisher-smoke-bin-1.0.0/README.gz || test -f /usr/share/doc/publisher-smoke-bin-1.0.0/README
+    test -f /usr/share/doc/publisher-smoke-bin-1.0.0/examples/settings.example.bz2 || test -f /usr/share/doc/publisher-smoke-bin-1.0.0/examples/settings.example.gz || test -f /usr/share/doc/publisher-smoke-bin-1.0.0/examples/settings.example
   '

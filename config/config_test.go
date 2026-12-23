@@ -148,7 +148,7 @@ gentoo_overlays:
 func TestResolveTypedOnly(t *testing.T) {
 	falseValue := false
 	explicit, err := config.FromTyped("typed", config.GentooOverlay{
-		License: "MIT", InstallPolicy: config.InstallPolicy{Dodoc: []string{}},
+		License: "MIT", InstallPolicy: config.InstallPolicy{Dodoc: []config.InstallItem{}},
 		PublishPolicy: config.PublishPolicy{Repository: config.Repository{
 			Owner: "example", Name: "overlay", PullRequest: config.PullRequest{Draft: &falseValue},
 		}},
@@ -285,7 +285,7 @@ func TestTypedEntriesPresence(t *testing.T) {
 			ReconcilePolicy: config.ReconcilePolicy{
 				ThinManifests: &no,
 			},
-			InstallPolicy: config.InstallPolicy{Dodoc: []string{}, Eclasses: []string{}},
+			InstallPolicy: config.InstallPolicy{Dodoc: []config.InstallItem{}, Eclasses: []string{}},
 		},
 		Set:   []string{"meta_cache", "skip_files_validation", "keep_versions", "dodoc", "eclasses", "repository.pull_request.base.branch"},
 		Clear: []string{"homepage", "doman", "version_retention_strategy"},
@@ -329,6 +329,51 @@ func TestTypedEntriesRejectBadPaths(t *testing.T) {
 		entry.Overlay.Name = "demo"
 		if _, err := config.FromTypedEntries("typed", entry); err == nil {
 			t.Errorf("expected an error for %+v", entry)
+		}
+	}
+}
+
+func TestDocumentationItemLayers(t *testing.T) {
+	producer := layer(t, "producer", `gentoo_overlays:
+  - id: docs
+    name: example
+    license: MIT
+    dodoc:
+      - README.md
+      - src_id: default
+        src: examples/gocdmrc
+        dst: examples/gocdmrc.example
+`)
+	expected := []config.InstallItem{{Src: "README.md"}, {SrcID: "default", Src: "examples/gocdmrc", Dst: "examples/gocdmrc.example"}}
+	got, err := config.Resolve(config.Context{}, producer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(got[0].Dodoc, expected) {
+		t.Fatalf("documentation entries: %+v", got[0].Dodoc)
+	}
+	var decoded config.InstallPolicy
+	if err := json.Unmarshal([]byte(`{"dodoc":["README.md",{"src_id":"default","src":"examples/gocdmrc","dst":"examples/gocdmrc.example"}]}`), &decoded); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(decoded.Dodoc, expected) {
+		t.Fatalf("JSON documentation entries: %+v", decoded.Dodoc)
+	}
+	typed, err := config.FromTyped("clear docs", config.GentooOverlay{ID: "docs", InstallPolicy: config.InstallPolicy{Dodoc: []config.InstallItem{}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err = config.Resolve(config.Context{}, producer, typed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got[0].Dodoc == nil || len(got[0].Dodoc) != 0 {
+		t.Fatalf("empty documentation list: %+v", got[0].Dodoc)
+	}
+	for _, invalid := range []string{"{src: README.md, typo: bad}", "123", "[README.md]"} {
+		_, err := config.ParseGoReleaserStanza("invalid", []byte("gentoo_overlays:\n  - name: example\n    dodoc: ["+invalid+"]\n"))
+		if err == nil {
+			t.Fatalf("invalid documentation item: %s", invalid)
 		}
 	}
 }

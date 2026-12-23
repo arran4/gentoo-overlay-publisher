@@ -1,6 +1,7 @@
 package ir
 
 import (
+	"path"
 	"slices"
 	"strings"
 )
@@ -19,7 +20,6 @@ type installProgramBuilder struct {
 	explicit      []installItemData
 	directories   []string
 	manpages      []string
-	docs          []string
 	statements    []Statement
 }
 
@@ -29,7 +29,6 @@ func (b *installProgramBuilder) Build() *InstallProgram {
 	b.addAutomaticBinaries()
 	b.addExplicitInstalls()
 	b.addManpages()
-	b.addDocs()
 	return &InstallProgram{UniverseArchitectures: b.architectures, Body: b.statements}
 }
 
@@ -122,6 +121,9 @@ func explicitInstallStatements(install installItemData) []Statement {
 		body = append(body, State{Family: install.StateFamily, Value: install.Dir})
 	}
 	rename := install.Source != install.Base && install.Section != "dosym"
+	if install.Section == "dodoc" {
+		rename = path.Base(install.Source) != install.Base
+	}
 	target := ""
 	if install.Section == "dosym" {
 		target = install.Target
@@ -138,11 +140,5 @@ func explicitInstallStatements(install installItemData) []Statement {
 func (b *installProgramBuilder) addManpages() {
 	for _, manpage := range b.manpages {
 		b.statements = append(b.statements, Action{Op: OpDoman, Source: manpage, RequiredState: StateRequirement{Family: StateFamilyNone}})
-	}
-}
-
-func (b *installProgramBuilder) addDocs() {
-	for _, doc := range b.docs {
-		b.statements = append(b.statements, Action{Op: OpDodoc, Source: doc, RequiredState: StateRequirement{Family: StateFamilyDoc}})
 	}
 }

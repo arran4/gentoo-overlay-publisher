@@ -3,6 +3,8 @@
 package config
 
 import (
+	"bytes"
+	"encoding/json"
 	"fmt"
 
 	"gopkg.in/yaml.v3"
@@ -56,7 +58,7 @@ type InstallPolicy struct {
 	Dobin               []InstallItem `yaml:"dobin,omitempty" json:"dobin,omitempty"`
 	Doconfd             []InstallItem `yaml:"doconfd,omitempty" json:"doconfd,omitempty"`
 	Dodir               []string      `yaml:"dodir,omitempty" json:"dodir,omitempty"`
-	Dodoc               []string      `yaml:"dodoc,omitempty" json:"dodoc,omitempty"`
+	Dodoc               []InstallItem `yaml:"dodoc,omitempty" json:"dodoc,omitempty"`
 	Doenvd              []InstallItem `yaml:"doenvd,omitempty" json:"doenvd,omitempty"`
 	Doexe               []InstallItem `yaml:"doexe,omitempty" json:"doexe,omitempty"`
 	Doheader            []InstallItem `yaml:"doheader,omitempty" json:"doheader,omitempty"`
@@ -96,6 +98,43 @@ type InstallItem struct {
 	Dst   string   `yaml:"dst,omitempty" json:"dst,omitempty"`
 	Use   []string `yaml:"use,omitempty" json:"use,omitempty"`
 	Archs []string `yaml:"archs,omitempty" json:"archs,omitempty"`
+}
+
+// UnmarshalYAML accepts a literal source name or the full install mapping.
+// Keep strict field validation for mappings, including within preference layers.
+func (i *InstallItem) UnmarshalYAML(node *yaml.Node) error {
+	if node.Kind == yaml.ScalarNode && node.Tag == "!!str" {
+		*i = InstallItem{Src: node.Value}
+		return nil
+	}
+	if node.Kind != yaml.MappingNode {
+		return fmt.Errorf("install item must be a source string or mapping")
+	}
+	type item InstallItem
+	data, err := yaml.Marshal(node)
+	if err != nil {
+		return err
+	}
+	decoder := yaml.NewDecoder(bytes.NewReader(data))
+	decoder.KnownFields(true)
+	return decoder.Decode((*item)(i))
+}
+
+func (i *InstallItem) UnmarshalJSON(data []byte) error {
+	data = bytes.TrimSpace(data)
+	if len(data) > 0 && data[0] == '"' {
+		var source string
+		if err := json.Unmarshal(data, &source); err != nil {
+			return err
+		}
+		*i = InstallItem{Src: source}
+		return nil
+	}
+	if len(data) == 0 || data[0] != '{' {
+		return fmt.Errorf("install item must be a source string or mapping")
+	}
+	type item InstallItem
+	return json.Unmarshal(data, (*item)(i))
 }
 
 type Upstream struct {
