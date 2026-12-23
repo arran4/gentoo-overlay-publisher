@@ -4,8 +4,8 @@
 {{end}}DESCRIPTION={{ .Description }}
 EAPI=8
 HOMEPAGE={{ .Homepage }}
-IUSE={{ .IUSE }}
-KEYWORDS={{ .Keywords }}
+{{if .IUSE}}IUSE={{ .IUSE }}
+{{end}}KEYWORDS={{ .Keywords }}
 LICENSE={{ .License }}
 {{if .RuntimeDependencies}}RDEPEND={{ .RuntimeDependencies }}
 {{end}}RESTRICT={{ .Restrict }}

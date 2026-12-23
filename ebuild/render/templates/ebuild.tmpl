@@ -10,21 +10,25 @@ HOMEPAGE="{{ escape .Homepage }}"
 SRC_URI="
 {{- range .Archs }}
 {{- if eq (len .URIs) 1 }}
-  {{ .Keyword }}? ( {{ (index .URIs 0).URI }} -> {{ (index .URIs 0).File }} )
+	{{ .Keyword }}? ( {{ (index .URIs 0).Expression }} )
 {{- else }}
-  {{ .Keyword }}? (
+	{{ .Keyword }}? (
 {{- range .URIs }}
-    {{ .URI }} -> {{ .File }}
+		{{ .Expression }}
 {{- end }}
-  )
+	)
 {{- end }}
 {{- end }}
 "
 
+S="${WORKDIR}"
+
 LICENSE="{{ escape .License }}"
 SLOT="{{ escape .EffectiveSlot }}"
 KEYWORDS="{{ .Keywords }}"
+{{- if .UseFlags }}
 IUSE="{{ range $i, $flag := .UseFlags }}{{ if $i }} {{ end }}{{ $flag.Flag }}{{ end }}"
+{{- end }}
 
 {{- if .Restrict }}
 RESTRICT="{{ escape .EffectiveRestrict }}"
@@ -39,15 +43,13 @@ DEPEND="{{ escape .CompileDependencies }}"
 RDEPEND="{{ escape .RuntimeDependencies }}"
 {{- end }}
 
-S="${WORKDIR}"
-
 src_configure() { :; }
 src_compile() { :; }
 
 src_install() {
-{{- if .InstallScript "  " }}
-{{ .InstallScript "  " }}
+{{- if .InstallScript "\t" }}
+{{ .InstallScript "\t" }}
 {{- else }}
-  :
+	:
 {{- end }}
 }

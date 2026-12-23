@@ -262,3 +262,25 @@ func TestOverlayRetentionWithCurrentRenderedEbuild(t *testing.T) {
 	require.NoError(t, err)
 	require.Contains(t, string(applySnapshot(s, changes).Files[dir+"/Manifest"]), "DIST foo-1.0.tar.gz ")
 }
+
+func TestStaticDistfilesWithImplicitBasenames(t *testing.T) {
+	body := generatedEbuild("Gentoo Overlay Publisher", `amd64? ( https://example.org/foo-1.0.tar.gz https://example.org/other -> foo-2.0.tar.gz ) arm64? ( https://example.org/foo-arm.tar.gz )`, "")
+	names, ok := generatedDistfiles(body)
+	require.True(t, ok)
+	require.Equal(t, map[string]bool{"foo-1.0.tar.gz": true, "foo-2.0.tar.gz": true, "foo-arm.tar.gz": true}, names)
+	for _, source := range []string{
+		`amd64? ( https://example.org/%66oo.tar.gz )`,
+		`amd64? ( https://example.org/foo.tar.gz?download=1 )`,
+		`amd64? ( https://example.org/foo.tar.gz#fragment )`,
+		`amd64? ( https://example.org/foo.tar.gz# )`,
+		`amd64? ( https://example.org/foo.tar.gz? )`,
+		`amd64? ( https://example.org/foo.tar.gz/ )`,
+		`amd64? ( https://example.org/foo.tar.gz`,
+		`amd64? ( https://example.org/foo.tar.gz -> )`,
+	} {
+		t.Run(source, func(t *testing.T) {
+			_, ok := generatedDistfiles(generatedEbuild("Gentoo Overlay Publisher", source, ""))
+			require.False(t, ok)
+		})
+	}
+}

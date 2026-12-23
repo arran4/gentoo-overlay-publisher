@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"path"
 	"regexp"
 	"slices"
 	"strings"
@@ -27,6 +28,16 @@ var metaCacheTemplate string
 type Source struct {
 	File string
 	URI  string
+}
+
+// Expression emits a rename only when the URL's literal filename differs.
+// Encoded or ambiguous path components retain the explicit distfile name.
+func (s Source) Expression() string {
+	u, err := url.Parse(s.URI)
+	if err == nil && !strings.HasSuffix(u.EscapedPath(), "/") && path.Base(u.EscapedPath()) == s.File {
+		return s.URI
+	}
+	return fmt.Sprintf("%s -> %s", s.URI, s.File)
 }
 
 type Architecture struct {
@@ -158,7 +169,7 @@ func (e Ebuild) FormattedSrcURIs() []string {
 		}
 		files := make([]string, 0, len(architecture.URIs))
 		for _, uri := range architecture.URIs {
-			files = append(files, fmt.Sprintf("%s -> %s", uri.URI, uri.File))
+			files = append(files, uri.Expression())
 		}
 		result = append(result, fmt.Sprintf("%s? ( %s )", architecture.Keyword, strings.Join(files, " ")))
 	}

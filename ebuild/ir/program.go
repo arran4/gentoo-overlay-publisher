@@ -165,8 +165,12 @@ func (c Conditional) String(indent string) string {
 		sb.WriteString(c.Expr.Shell())
 	}
 	sb.WriteString("; then\n")
+	childIndent := indent + "  "
+	if strings.HasSuffix(indent, "\t") {
+		childIndent = indent + "\t"
+	}
 	for _, stmt := range c.Body {
-		sb.WriteString(stmt.String(indent + "  "))
+		sb.WriteString(stmt.String(childIndent))
 	}
 	sb.WriteString(indent)
 	sb.WriteString("fi\n")
