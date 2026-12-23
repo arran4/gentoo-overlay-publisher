@@ -19,7 +19,6 @@ type installProgramBuilder struct {
 	automatic     map[string][]installData
 	explicit      []installItemData
 	directories   []string
-	manpages      []string
 	statements    []Statement
 }
 
@@ -28,7 +27,6 @@ func (b *installProgramBuilder) Build() *InstallProgram {
 	b.addDirectories()
 	b.addAutomaticBinaries()
 	b.addExplicitInstalls()
-	b.addManpages()
 	return &InstallProgram{UniverseArchitectures: b.architectures, Body: b.statements}
 }
 
@@ -121,7 +119,7 @@ func explicitInstallStatements(install installItemData) []Statement {
 		body = append(body, State{Family: install.StateFamily, Value: install.Dir})
 	}
 	rename := install.Source != install.Base && install.Section != "dosym"
-	if install.Section == "dodoc" {
+	if install.Section == "dodoc" || install.Section == "doman" {
 		rename = path.Base(install.Source) != install.Base
 	}
 	target := ""
@@ -135,10 +133,4 @@ func explicitInstallStatements(install installItemData) []Statement {
 		Die:           "Failed to install " + install.Source,
 		RequiredState: StateRequirement{Family: install.StateFamily, Value: install.Dir},
 	})
-}
-
-func (b *installProgramBuilder) addManpages() {
-	for _, manpage := range b.manpages {
-		b.statements = append(b.statements, Action{Op: OpDoman, Source: manpage, RequiredState: StateRequirement{Family: StateFamilyNone}})
-	}
 }

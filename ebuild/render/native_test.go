@@ -21,8 +21,10 @@ func TestNativeBinaryFixture(t *testing.T) {
 	restrict := "strip test"
 	p.Restrict = &restrict
 	p.Dodoc = []config.InstallItem{{SrcID: "default", Src: "example.conf", Dst: "examples/settings.example"}, {Src: "README"}}
+	p.UseFlags = []config.UseFlag{{Flag: "+man"}}
+	p.Doman = []config.InstallItem{{Src: "publisher-smoke.1"}, {SrcID: "default", Src: "guide.txt", Dst: "publisher-guide.5", Use: []string{"man"}, Archs: []string{"amd64"}}, {SrcID: "default", Src: "guide.txt", Dst: "publisher-disabled.5", Use: []string{"!man"}}}
 	assets := published("publisher-smoke", "amd64")
-	assets.Archives[0].Members = []string{"README", "example.conf"}
+	assets.Archives[0].Members = []string{"README", "example.conf", "publisher-smoke.1", "guide.txt"}
 	got, err := render.Generate(p, assets, "1.0.0", nil)
 	require.NoError(t, err)
 	file := filepath.Join(dir, "app-misc", "publisher-smoke-bin", "publisher-smoke-bin-1.0.0.ebuild")

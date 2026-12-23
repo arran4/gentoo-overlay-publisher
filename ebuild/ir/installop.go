@@ -250,12 +250,24 @@ func (d OpDescriptor) decomposeManDestination(src, dst string) (StateFamily, str
 	}
 	cleaned := path.Clean(filepath.ToSlash(dst))
 	dir, base := path.Dir(cleaned), path.Base(cleaned)
+	// Gentoo derives the section from the first character of the filename's
+	// suffix. A full path cannot override that section.
+	name := base
+	switch path.Ext(name) {
+	case ".Z", ".gz", ".bz2":
+		name = strings.TrimSuffix(name, path.Ext(name))
+	}
+	ext := path.Ext(name)
+	if len(ext) < 2 || !strings.ContainsRune("0123456789n", rune(ext[1])) {
+		return StateFamilyNone, "", "", fmt.Errorf("gentoo %s: destination %q must end in a manual section", d.Command, dst)
+	}
 	if dir == "." || dir == "" {
 		return StateFamilyNone, "", base, nil
 	}
 	trimmed := strings.TrimPrefix(dir, "/")
-	if !strings.HasPrefix(trimmed, "usr/share/man/man") && !strings.HasPrefix(trimmed, "share/man/man") {
-		return StateFamilyNone, "", "", fmt.Errorf("gentoo %s: destination %q is incompatible with %s; expected /usr/share/man/manX/<name>", d.Command, dst, d.Command)
+	section := "man" + ext[1:2]
+	if trimmed != "usr/share/man/"+section && trimmed != "share/man/"+section {
+		return StateFamilyNone, "", "", fmt.Errorf("gentoo %s: destination %q is incompatible with %s; expected /usr/share/man/%s/<name>", d.Command, dst, d.Command, section)
 	}
 	return StateFamilyNone, "", base, nil
 }

@@ -49,7 +49,7 @@ Use `gentoo-version` for version representation. The default `Revision` conflict
 | Documentation and headers | `dodoc`, `doman`, `doheader` |
 | Init scripts, units and symlinks | `doinitd`, `systemd`, `dosym` |
 
-`dodir` and `doman` take lists of strings. The other helpers accept a source string or an item with `src` and optional archive `src_id`, destination `dst`, architecture list `archs`, and USE conditions `use`. A destination can rename the installed member where the helper supports a rename. Use `!flag` as a quoted YAML string to negate a USE condition.
+`dodir` takes a list of directory paths. The other helpers accept a source string or an item with `src` and optional archive `src_id`, destination `dst`, architecture list `archs`, and USE conditions `use`. A destination can rename the installed member where the helper supports a rename. Use `!flag` as a quoted YAML string to negate a USE condition.
 
 A rule that explicitly installs an executable with `src_id` suppresses automatic installation of that executable on the same architecture. Other executables and architectures still receive their corresponding rules. Use the archive ID `default` for a conventional GoReleaser archive group.
 
@@ -64,6 +64,17 @@ dodoc:
 ```
 
 The original literal string form and the typed mapping can coexist in the same list. The planner uses native `docinto` and `newdoc` for the subdirectory and rename, and returns to the root for ordinary documentation.
+
+For manpages, specify a source filename with its manual section or a renamed destination ending in the desired section (e.g. `tool.1`). Gentoo chooses the installed section and locale from the filename using its native `doman` or `newman` helper. A literal string or typed mapping can coexist:
+
+```yaml
+doman:
+  - tool.1
+  - src_id: default
+    src: manuals/guide.txt
+    dst: tool-guide.5
+    use: [man]
+```
 
 `files` accepts `glob` and optional `name_template` to add trusted files from the release source tree to the overlay package. `extra_install` adds trusted Bash to the generated ebuild, which runs during installation in Portage. The publisher does not execute it during planning.
 

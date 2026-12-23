@@ -377,3 +377,31 @@ func TestDocumentationItemLayers(t *testing.T) {
 		}
 	}
 }
+
+func TestManpageItemsRoundTrip(t *testing.T) {
+	l := layer(t, "publisher", `gentoo_overlays:
+- name: demo
+  license: MIT
+  doman:
+    - demo.1
+    - {src_id: cli, src: manuals/guide.txt, dst: demo-guide.5, use: [man], archs: [amd64]}
+`)
+	expected := []config.InstallItem{
+		{Src: "demo.1"},
+		{SrcID: "cli", Src: "manuals/guide.txt", Dst: "demo-guide.5", Use: []string{"man"}, Archs: []string{"amd64"}},
+	}
+	if got := l.Document().Overlays[0].Doman; !reflect.DeepEqual(got, expected) {
+		t.Fatalf("unexpected manpage rules: %+v", got)
+	}
+	data, err := yaml.Marshal(l.Document())
+	if err != nil {
+		t.Fatal(err)
+	}
+	roundtrip, err := config.Parse("roundtrip", data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(roundtrip.Document().Overlays[0].Doman, expected) {
+		t.Fatal("manpage rules changed")
+	}
+}

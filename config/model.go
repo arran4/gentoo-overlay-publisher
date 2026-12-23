@@ -64,7 +64,7 @@ type InstallPolicy struct {
 	Doheader            []InstallItem `yaml:"doheader,omitempty" json:"doheader,omitempty"`
 	Doinitd             []InstallItem `yaml:"doinitd,omitempty" json:"doinitd,omitempty"`
 	Doins               []InstallItem `yaml:"doins,omitempty" json:"doins,omitempty"`
-	Doman               []string      `yaml:"doman,omitempty" json:"doman,omitempty"`
+	Doman               []InstallItem `yaml:"doman,omitempty" json:"doman,omitempty"`
 	Dosbin              []InstallItem `yaml:"dosbin,omitempty" json:"dosbin,omitempty"`
 	Dosym               []InstallItem `yaml:"dosym,omitempty" json:"dosym,omitempty"`
 	Systemd             []InstallItem `yaml:"systemd,omitempty" json:"systemd,omitempty"`
