@@ -29,10 +29,13 @@ type GentooOverlay struct {
 	Keywords              Keywords `yaml:"keywords,omitempty" json:"keywords,omitempty"`
 	Bin                   *bool    `yaml:"bin,omitempty" json:"bin,omitempty"`
 	Type                  string   `yaml:"type,omitempty" json:"type,omitempty"`
-	MetadataPolicy        `yaml:",inline"`
-	InstallPolicy         `yaml:",inline"`
-	ReconcilePolicy       `yaml:",inline"`
-	PublishPolicy         `yaml:",inline"`
+	// GeneratedNotice is one line of comment text; nil uses the publisher notice,
+	// and an explicit empty string omits it. It is not ownership evidence.
+	GeneratedNotice *string `yaml:"generated_notice,omitempty" json:"generated_notice,omitempty"`
+	MetadataPolicy  `yaml:",inline"`
+	InstallPolicy   `yaml:",inline"`
+	ReconcilePolicy `yaml:",inline"`
+	PublishPolicy   `yaml:",inline"`
 }
 
 type MetadataPolicy struct {

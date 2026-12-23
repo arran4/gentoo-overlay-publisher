@@ -103,6 +103,8 @@ func TestOverlayRetentionKeepsDistfilesWithIncompleteStaticEvidence(t *testing.T
 		content []byte
 	}{
 		{"handwritten", []byte("EAPI=8\n")},
+		{"custom notice", generatedEbuild("a library consumer", `amd64? ( https://example.org/a -> other.tar.gz )`, "")},
+		{"omitted notice", semanticEbuild(generatedEbuild("Gentoo Overlay Publisher", `amd64? ( https://example.org/a -> other.tar.gz )`, ""))},
 		{"eclass", generatedEbuild("GoReleaser", `amd64? ( https://example.org/a -> other.tar.gz )`, "inherit example\n")},
 		{"dynamic source", generatedEbuild("GoReleaser", `amd64? ( https://example.org/a -> ${P}.tar.gz )`, "")},
 		{"global expansion", generatedEbuild("GoReleaser", `amd64? ( https://example.org/a -> other.tar.gz )`, "source \"some-file\"\n")},
