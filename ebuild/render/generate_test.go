@@ -73,7 +73,7 @@ func TestForkGoldenEbuilds(t *testing.T) {
 	doins.Doins = []config.InstallItem{
 		{Src: "config.yaml", Dst: "/etc/foo/foo.conf"}, {Src: "simple.yaml"},
 	}
-	doins.Doman = []string{"foo.1"}
+	doins.Doman = []config.InstallItem{{Src: "foo.1"}}
 
 	extra := single
 	extra.ExtraInstall = `dobin "${DISTDIR}/foo"`
@@ -322,4 +322,40 @@ func TestTypedDocumentationInstallItems(t *testing.T) {
 	p.Dodoc = []config.InstallItem{{Src: "README", Dst: "/usr/share/example"}}
 	_, err = render.Generate(p, assets, "1.0.0", nil)
 	require.ErrorContains(t, err, "dst must be relative")
+}
+
+func TestTypedManpageInstallItems(t *testing.T) {
+	p := policy("foo")
+	p.Doman = []config.InstallItem{
+		{SrcID: "default", Src: "manuals/guide.txt", Dst: "foo-guide.5", Use: []string{"man"}, Archs: []string{"amd64"}},
+		{Src: "files/foo.1"},
+		{Src: "app/manuals/plain.8"},
+	}
+	assets := published("foo", "amd64", "arm64")
+	for i := range assets.Archives {
+		assets.Archives[i].Members = []string{"manuals/guide.txt", "manuals/plain.8"}
+		assets.Archives[i].WrappedIn = "app"
+	}
+	got, err := render.Generate(p, assets, "1.0.0", map[string][]byte{"foo.1": []byte("manpage")})
+	require.NoError(t, err)
+	require.Contains(t, got.Ebuild, `newman "app/manuals/guide.txt" "foo-guide.5"`)
+	require.Contains(t, got.Ebuild, `doman "${FILESDIR}/foo.1"`)
+	require.Contains(t, got.Ebuild, `doman "app/manuals/plain.8"`)
+	require.Contains(t, got.Ebuild, `use man`)
+	require.Contains(t, got.Ebuild, `use amd64`)
+	require.Contains(t, got.Ebuild, `IUSE="man"`)
+	for _, tc := range []struct {
+		item config.InstallItem
+		want string
+	}{
+		{config.InstallItem{SrcID: "default", Src: "missing"}, "source is missing"},
+		{config.InstallItem{SrcID: "default"}, "src is required"},
+		{config.InstallItem{Src: "foo.1", Dst: "../foo.1"}, "must not contain"},
+		{config.InstallItem{Src: "foo.1", Dst: "foo.txt"}, "must end in a manual section"},
+		{config.InstallItem{Src: "foo.1", Dst: "/usr/share/man/man2/foo.1"}, "expected /usr/share/man/man1/"},
+	} {
+		p.Doman = []config.InstallItem{tc.item}
+		_, err := render.Generate(p, assets, "1.0.0", nil)
+		require.ErrorContains(t, err, tc.want)
+	}
 }
