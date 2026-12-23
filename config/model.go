@@ -4,6 +4,7 @@ package config
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"fmt"
 
@@ -15,6 +16,9 @@ type Document struct {
 	Version  int             `yaml:"version" json:"version"`
 	Overlays []GentooOverlay `yaml:"gentoo_overlays" json:"gentoo_overlays"`
 }
+
+// DefaultProducerName is the standard producer display name.
+const DefaultProducerName = "Gentoo Overlay Publisher"
 
 // GentooOverlay describes one package and publication destination. Its YAML
 // representation keeps the flat gentoo_overlays mapping from GoReleaser.
@@ -29,13 +33,20 @@ type GentooOverlay struct {
 	Keywords              Keywords `yaml:"keywords,omitempty" json:"keywords,omitempty"`
 	Bin                   *bool    `yaml:"bin,omitempty" json:"bin,omitempty"`
 	Type                  string   `yaml:"type,omitempty" json:"type,omitempty"`
-	// GeneratedNotice is one line of comment text; nil uses the publisher notice,
+	// ProducerName is a display name for the program producing the package. It does not establish ownership or authentication.
+	ProducerName string `yaml:"producer_name,omitempty" json:"producer_name,omitempty"`
+	// GeneratedNotice is one line of comment text; nil uses the producer name in the standard notice,
 	// and an explicit empty string omits it. It is not ownership evidence.
 	GeneratedNotice *string `yaml:"generated_notice,omitempty" json:"generated_notice,omitempty"`
 	MetadataPolicy  `yaml:",inline"`
 	InstallPolicy   `yaml:",inline"`
 	ReconcilePolicy `yaml:",inline"`
 	PublishPolicy   `yaml:",inline"`
+}
+
+// EffectiveProducerName returns the caller-supplied producer name or the standard default.
+func (g GentooOverlay) EffectiveProducerName() string {
+	return cmp.Or(g.ProducerName, DefaultProducerName)
 }
 
 type MetadataPolicy struct {

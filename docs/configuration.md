@@ -78,7 +78,7 @@ doman:
 
 `files` accepts `glob` and optional `name_template` to add trusted files from the release source tree to the overlay package. `extra_install` adds trusted Bash to the generated ebuild, which runs during installation in Portage. The publisher does not execute it during planning.
 
-Use `generated_notice` to replace the first generated comment line with your own notice, or set it to `""` to omit that line. The default remains the publisher's generated-file notice. Custom text must be a single line; the renderer adds the comment prefix. The notice is not package ownership evidence: a caller using custom or omitted notices should supply verified distfile ownership when applying retention.
+Set `producer_name: GoReleaser` to use your program’s display name in the standard generated-file notice. The default name is Gentoo Overlay Publisher. Use `generated_notice` to replace the entire comment line, or set it to `""` to omit that line; this overrides the standard notice. Both values must be single-line text. The producer display name and notice do not establish package ownership, Git identity, or authentication. A caller using custom or omitted notices should supply verified distfile ownership when applying retention.
 
 ## Repository and credentials
 

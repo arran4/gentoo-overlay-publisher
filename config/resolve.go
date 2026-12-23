@@ -7,6 +7,7 @@ import (
 	"path"
 	"regexp"
 	"strings"
+	"unicode"
 
 	"gopkg.in/yaml.v3"
 )
@@ -237,6 +238,9 @@ func (c Context) expand(value string) (string, error) {
 }
 
 func resolvePolicy(c *GentooOverlay, context Context, sources map[string]string) error {
+	if c.ProducerName != "" && (strings.TrimSpace(c.ProducerName) == "" || strings.ContainsFunc(c.ProducerName, unicode.IsControl)) {
+		return fmt.Errorf("producer_name must be a nonblank single line without control characters")
+	}
 	for _, f := range []struct {
 		key   string
 		value *string

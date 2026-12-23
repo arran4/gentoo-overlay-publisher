@@ -428,3 +428,32 @@ func TestGeneratedNoticePreference(t *testing.T) {
 		})
 	}
 }
+
+func TestProducerDisplayNamePreference(t *testing.T) {
+	for _, tc := range []struct {
+		name, field, want string
+		invalid           bool
+	}{
+		{"default", "", config.DefaultProducerName, false},
+		{"caller", "    producer_name: My packaging program\n", "My packaging program", false},
+		{"blank", "    producer_name: \" \"\n", "", true},
+		{"control", "    producer_name: \"bad\\nname\"\n", "", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			l := layer(t, "publisher", "gentoo_overlays:\n  - name: demo\n    license: MIT\n"+tc.field)
+			got, err := config.Resolve(config.Context{ProjectName: "demo", Version: "1.0.0", GentooVersion: "1.0.0"}, l)
+			if tc.invalid {
+				if err == nil {
+					t.Fatal("invalid producer name accepted")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if actual := got[0].EffectiveProducerName(); actual != tc.want {
+				t.Fatalf("unexpected display name %q", actual)
+			}
+		})
+	}
+}
