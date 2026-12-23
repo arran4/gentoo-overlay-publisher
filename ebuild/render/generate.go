@@ -183,7 +183,7 @@ func useFlags(policy config.Resolved) []config.UseFlag {
 	}
 	var inferred []string
 	for _, group := range [][]config.InstallItem{
-		policy.Dobin, policy.Doconfd, policy.Doenvd, policy.Doexe, policy.Doheader,
+		policy.Dobin, policy.Doconfd, policy.Dodoc, policy.Doenvd, policy.Doexe, policy.Doheader,
 		policy.Doinitd, policy.Doins, policy.Dosbin, policy.Dosym, policy.Systemd,
 	} {
 		for _, item := range group {

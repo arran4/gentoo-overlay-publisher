@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/arran4/gentoo-overlay-publisher/config"
 	"github.com/arran4/gentoo-overlay-publisher/ebuild/render"
 	"github.com/stretchr/testify/require"
 )
@@ -19,7 +20,9 @@ func TestNativeBinaryFixture(t *testing.T) {
 	p.Homepage = "https://example.invalid"
 	restrict := "strip test"
 	p.Restrict = &restrict
+	p.Dodoc = []config.InstallItem{{SrcID: "default", Src: "example.conf", Dst: "examples/settings.example"}, {Src: "README"}}
 	assets := published("publisher-smoke", "amd64")
+	assets.Archives[0].Members = []string{"README", "example.conf"}
 	got, err := render.Generate(p, assets, "1.0.0", nil)
 	require.NoError(t, err)
 	file := filepath.Join(dir, "app-misc", "publisher-smoke-bin", "publisher-smoke-bin-1.0.0.ebuild")

@@ -287,3 +287,39 @@ func TestBinaryMetadataAndNoBuild(t *testing.T) {
 	require.NoError(t, err)
 	require.Contains(t, got.Ebuild, `RESTRICT=""`)
 }
+
+func TestTypedDocumentationInstallItems(t *testing.T) {
+	p := policy("foo")
+	p.Dodoc = []config.InstallItem{
+		{SrcID: "default", Src: "examples/gocdmrc", Dst: "examples/gocdmrc.example", Use: []string{"examples"}, Archs: []string{"amd64"}},
+		{Src: "files/guide.txt", Dst: "guide.txt"},
+		{Src: "app/README"},
+	}
+	assets := published("foo", "amd64", "arm64")
+	for i := range assets.Archives {
+		assets.Archives[i].Members = []string{"README", "examples/gocdmrc"}
+		assets.Archives[i].WrappedIn = "app"
+	}
+	got, err := render.Generate(p, assets, "1.0.0", map[string][]byte{"guide.txt": []byte("guide")})
+	require.NoError(t, err)
+	require.Contains(t, got.Ebuild, `docinto examples`)
+	require.Contains(t, got.Ebuild, `newdoc "app/examples/gocdmrc" "gocdmrc.example"`)
+	require.Contains(t, got.Ebuild, `dodoc "${FILESDIR}/guide.txt"`)
+	require.Contains(t, got.Ebuild, `dodoc "app/README"`)
+	require.Contains(t, got.Ebuild, `use examples`)
+	require.Contains(t, got.Ebuild, `use amd64`)
+	require.Contains(t, got.Ebuild, `IUSE="examples"`)
+	require.Equal(t, map[string][]byte{"guide.txt": []byte("guide")}, got.Auxiliary)
+	p.Dodoc = []config.InstallItem{{SrcID: "default", Src: "missing"}}
+	_, err = render.Generate(p, assets, "1.0.0", nil)
+	require.ErrorContains(t, err, "source is missing")
+	p.Dodoc = []config.InstallItem{{SrcID: "default"}}
+	_, err = render.Generate(p, assets, "1.0.0", nil)
+	require.ErrorContains(t, err, "src is required")
+	p.Dodoc = []config.InstallItem{{Src: "README", Dst: "../outside"}}
+	_, err = render.Generate(p, assets, "1.0.0", nil)
+	require.ErrorContains(t, err, "must not contain")
+	p.Dodoc = []config.InstallItem{{Src: "README", Dst: "/usr/share/example"}}
+	_, err = render.Generate(p, assets, "1.0.0", nil)
+	require.ErrorContains(t, err, "dst must be relative")
+}

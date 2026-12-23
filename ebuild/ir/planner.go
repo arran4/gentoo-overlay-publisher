@@ -96,7 +96,6 @@ func Plan(policy config.InstallPolicy, archives []release.Archive, auxiliary map
 		explicit:      p.installers,
 		directories:   policy.Dodir,
 		manpages:      p.resolveAuxiliary(policy.Doman),
-		docs:          p.resolveAuxiliary(policy.Dodoc),
 	}
 	reduced := builder.Build().Reduce()
 	if err := reduced.Validate(); err != nil {
@@ -127,6 +126,7 @@ func (p *planner) installSections() []installSection {
 		{name: "dosbin", items: c.Dosbin},
 		{name: "dosym", items: c.Dosym},
 		{name: "systemd", items: c.Systemd},
+		{name: "dodoc", items: c.Dodoc},
 	}
 }
 
@@ -160,6 +160,14 @@ func (p *planner) resolveExplicit() error {
 }
 
 func (p *planner) resolveItem(section installSection, item config.InstallItem) ([]installItemData, error) {
+	if section.name == "dodoc" {
+		if item.Src == "" {
+			return nil, fmt.Errorf("gentoo dodoc: src is required for documentation items")
+		}
+		if path.IsAbs(item.Dst) {
+			return nil, fmt.Errorf("gentoo dodoc: dst must be relative to the package documentation root")
+		}
+	}
 	if item.Src == "" && item.SrcID == "" {
 		return nil, fmt.Errorf("gentoo %s: either src or src_id is required", section.name)
 	}
