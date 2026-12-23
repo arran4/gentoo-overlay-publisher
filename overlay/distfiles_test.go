@@ -2,10 +2,13 @@ package overlay
 
 import (
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/arran4/gentoo-overlay-publisher/config"
+	"github.com/arran4/gentoo-overlay-publisher/ebuild/render"
 	"github.com/arran4/gentoo-overlay-publisher/manifest"
+	"github.com/arran4/gentoo-overlay-publisher/release"
 	"github.com/stretchr/testify/require"
 )
 
@@ -202,4 +205,60 @@ func TestOverlayRetentionCanPruneKnownSourcesBesideAnUnknownRemovedEbuild(t *tes
 	for _, pv := range []string{"0.9", "2.0", "3.0"} {
 		require.Contains(t, digests, "DIST foo-"+pv+".tar.gz ")
 	}
+}
+
+func TestOverlayRetentionWithCurrentRenderedEbuild(t *testing.T) {
+	p := preferences()
+	p.License = "MIT"
+	p.Description = "example"
+	p.Homepage = "https://example.org"
+	restrict := "strip test"
+	p.Restrict = &restrict
+	p.BuildDependencies = "app-misc/build-tool"
+	p.CompileDependencies = "dev-libs/example"
+	p.RuntimeDependencies = "dev-libs/example"
+	p.KeepVersions = 2
+	p.VersionRetentionStrategy = config.VersionRetentionStrategyKeepLatest
+	makeCandidate := func(pv string) Candidate {
+		c := releaseCandidate(t, pv)
+		name := c.Distfiles[0].Name
+		generated, err := render.Generate(p, release.Release{Identity: release.Identity{Version: pv}, Archives: []release.Archive{{ID: "default", Name: name, URL: "https://example.org/" + name, GOOS: "linux", GOARCH: "amd64", Binaries: []string{"foo"}}}}, pv, nil)
+		require.NoError(t, err)
+		c.Ebuild = []byte(generated.Ebuild)
+		return c
+	}
+	old, retained, next := makeCandidate("1.0"), makeCandidate("2.0"), makeCandidate("3.0")
+	prior := &manifest.Manifest{}
+	for _, c := range []Candidate{old, retained} {
+		prior.ReplaceDist(c.Distfiles[0])
+	}
+	s := Snapshot{Revision: "base", Complete: true, Files: map[string][]byte{
+		"metadata/layout.conf":      []byte("thin-manifests = true\n"),
+		dir + "/Manifest":           prior.Render(),
+		dir + "/foo-bin-1.0.ebuild": old.Ebuild,
+		dir + "/foo-bin-2.0.ebuild": retained.Ebuild,
+	}}
+	changes, err := Plan(p, s, next)
+	require.NoError(t, err)
+	out := applySnapshot(s, changes)
+	require.NotContains(t, out.Files, dir+"/foo-bin-1.0.ebuild")
+	require.NotContains(t, string(out.Files[dir+"/Manifest"]), "DIST foo-1.0.tar.gz ")
+	require.Contains(t, string(out.Files[dir+"/Manifest"]), "DIST foo-2.0.tar.gz ")
+	require.Contains(t, string(out.Files[dir+"/Manifest"]), "DIST foo-3.0.tar.gz ")
+	// Unrecognized phase implementations, eclasses or expansions must not be
+	// treated as the renderer's static source shape.
+	for _, replacement := range []string{
+		`src_compile() { :; echo unexpected; }`,
+		`src_compile() { :; } > "${T}/log"`,
+		"inherit example\nsrc_compile() { :; }",
+	} {
+		s.Files[dir+"/foo-bin-2.0.ebuild"] = []byte(strings.Replace(string(retained.Ebuild), "src_compile() { :; }", replacement, 1))
+		changes, err = Plan(p, s, next)
+		require.NoError(t, err)
+		require.Contains(t, string(applySnapshot(s, changes).Files[dir+"/Manifest"]), "DIST foo-1.0.tar.gz ", replacement)
+	}
+	s.Files[dir+"/foo-bin-2.0.ebuild"] = []byte(strings.Replace(string(retained.Ebuild), `RDEPEND="dev-libs/example"`, `RDEPEND="${DYNAMIC_DEPENDENCY}"`, 1))
+	changes, err = Plan(p, s, next)
+	require.NoError(t, err)
+	require.Contains(t, string(applySnapshot(s, changes).Files[dir+"/Manifest"]), "DIST foo-1.0.tar.gz ")
 }

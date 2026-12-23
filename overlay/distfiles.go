@@ -84,7 +84,16 @@ func staticDistfiles(body []byte) (map[string]bool, bool) {
 		}
 		switch command := stmt.Cmd.(type) {
 		case *syntax.FuncDecl:
-			if command.Name.Value != "src_install" {
+			switch command.Name.Value {
+			case "src_install":
+			case "src_configure", "src_compile":
+				// The binary renderer intentionally disables these phases.
+				// Accept only its exact no-op, not arbitrary phase code.
+				raw := body[command.Pos().Offset():command.End().Offset()]
+				if string(raw) != command.Name.Value+"() { :; }" {
+					return nil, false
+				}
+			default:
 				return nil, false
 			}
 		case *syntax.CallExpr:
@@ -113,7 +122,7 @@ func staticDistfiles(body []byte) (map[string]bool, bool) {
 				if !ok || strings.Contains(sourceList, `\`) {
 					return nil, false
 				}
-			case "EAPI", "DESCRIPTION", "HOMEPAGE", "LICENSE", "SLOT", "KEYWORDS", "IUSE":
+			case "EAPI", "DESCRIPTION", "HOMEPAGE", "LICENSE", "SLOT", "KEYWORDS", "IUSE", "RESTRICT", "BDEPEND", "DEPEND", "RDEPEND":
 				if _, ok := doubleQuotedLiteral(assignment.Value); !ok && assignment.Value.Lit() == "" {
 					return nil, false
 				}
