@@ -165,20 +165,38 @@ func parseGeneratedSourceList(fields []string) (map[string]bool, bool) {
 	names := make(map[string]bool)
 	for len(fields) > 0 {
 		condition, ok := strings.CutSuffix(fields[0], "?")
-		if !ok || !component.MatchString(condition) || len(fields) < 6 || fields[1] != "(" {
+		if !ok || !component.MatchString(condition) || len(fields) < 4 || fields[1] != "(" {
 			return nil, false
 		}
 		fields = fields[2:]
 		for {
-			if len(fields) < 4 || fields[1] != "->" || !component.MatchString(fields[2]) {
+			if len(fields) < 2 {
 				return nil, false
 			}
-			address, err := url.Parse(fields[0])
+			rawURL := fields[0]
+			address, err := url.Parse(rawURL)
 			if err != nil || address.Scheme != "https" || address.Host == "" || address.User != nil {
 				return nil, false
 			}
-			names[fields[2]] = true
-			fields = fields[3:]
+			fields = fields[1:]
+			var name string
+			if fields[0] == "->" {
+				if len(fields) < 3 || !component.MatchString(fields[1]) {
+					return nil, false
+				}
+				name = fields[1]
+				fields = fields[2:]
+			} else {
+				// Match the renderer's unambiguous literal basename. Never
+				// infer names from escaped, query-bearing or directory URLs.
+				escaped := address.EscapedPath()
+				name = path.Base(escaped)
+				if address.Hostname() == "" || strings.ContainsAny(rawURL, "?#") ||
+					strings.HasSuffix(escaped, "/") || !component.MatchString(name) {
+					return nil, false
+				}
+			}
+			names[name] = true
 			if fields[0] == ")" {
 				fields = fields[1:]
 				break
