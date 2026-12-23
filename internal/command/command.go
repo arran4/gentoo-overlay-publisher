@@ -19,7 +19,7 @@ import (
 	"github.com/arran4/gentoo-overlay-publisher/ebuild/render"
 	"github.com/arran4/gentoo-overlay-publisher/internal/adapters/goreleaser"
 	"github.com/arran4/gentoo-overlay-publisher/internal/gitpublish"
-	"github.com/arran4/gentoo-overlay-publisher/internal/localoverlay"
+	"github.com/arran4/gentoo-overlay-publisher/localoverlay"
 	"github.com/arran4/gentoo-overlay-publisher/manifest"
 	"github.com/arran4/gentoo-overlay-publisher/overlay"
 	"github.com/arran4/gentoo-overlay-publisher/release"

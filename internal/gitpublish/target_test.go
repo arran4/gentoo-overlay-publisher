@@ -13,7 +13,7 @@ import (
 	"testing"
 
 	"github.com/arran4/gentoo-overlay-publisher/config"
-	"github.com/arran4/gentoo-overlay-publisher/internal/localoverlay"
+	"github.com/arran4/gentoo-overlay-publisher/localoverlay"
 	"github.com/arran4/gentoo-overlay-publisher/manifest"
 	"github.com/arran4/gentoo-overlay-publisher/overlay"
 	"github.com/arran4/gentoo-overlay-publisher/release"
