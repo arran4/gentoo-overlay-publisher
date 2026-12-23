@@ -1,3 +1,5 @@
+// Package localoverlay reads and applies package-scoped plans in a caller-owned
+// local checkout. It performs no network operations.
 package localoverlay
 
 import (
@@ -23,11 +25,17 @@ import (
 
 const maxFileSize = 8 << 20
 
+// Checkout points to a local overlay directory controlled exclusively by the
+// caller for the duration of planning and application. Base identifies the
+// revision the caller checked out; it does not resolve or fetch a Git revision.
+// The caller owns checkout, commit, push and review operations.
 type Checkout struct {
 	Directory string
 	Base      string
 }
 
+// Read gathers the complete package tree, overlay layout and relevant cache
+// entries into the snapshot expected by overlay.Plan.
 func (c Checkout) Read(policy config.Resolved) (overlay.Snapshot, error) {
 	root, err := os.OpenRoot(c.Directory)
 	if err != nil {
